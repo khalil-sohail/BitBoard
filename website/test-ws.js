@@ -1,6 +1,6 @@
 import('ws').then(({ default: WebSocket }) => {
-  const port = process.env.PORT || process.env.FRONTEND_PORT || process.env.BACKEND_PORT || '3000';
-  const url = process.env.WS_URL || `ws://localhost:${port}/api/engine`;
+  const port = process.env.PORT || '3000';
+  const url = process.env.WS_URL || `ws://127.0.0.1:${port}/api/engine`;
   const ws = new WebSocket(url);
   let nextRequestId = 1;
 

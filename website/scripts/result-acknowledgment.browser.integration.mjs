@@ -1,19 +1,33 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const WebSocket = require('ws');
-const appPort = 31_000 + (process.pid % 1_000);
-const debugPort = 32_000 + (process.pid % 1_000);
+const existingPort = process.env.BITBOARD_TEST_PORT;
+const appPort = existingPort ? Number(existingPort) : 31_000 + (process.pid % 1_000);
+assert.ok(Number.isInteger(appPort) && appPort > 0 && appPort < 65536);
+let debugPort;
 const appUrl = `http://127.0.0.1:${appPort}/`;
-const chromeBinary = process.env.CHROME_BIN || '/usr/bin/google-chrome';
+const chromeBinary = process.env.CHROME_BIN || ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/opt/google/chrome/chrome'].find(existsSync);
 const children = [];
 
-if (!existsSync('.next/BUILD_ID')) throw new Error('Run npm run build before the browser integration test.');
+if (!existingPort && !existsSync('.next/BUILD_ID')) throw new Error('Run npm run build before the browser integration test.');
 if (!existsSync('../engine/chess-engine')) throw new Error('Build engine/chess-engine before the browser integration test.');
-if (!existsSync(chromeBinary)) throw new Error(`Chrome was not found at ${chromeBinary}. Set CHROME_BIN to override.`);
+if (!chromeBinary || !existsSync(chromeBinary)) throw new Error(`Chrome was not found at ${chromeBinary}. Set CHROME_BIN to override.`);
+
+const profileDir = mkdtempSync(join(tmpdir(), 'bitboard-result-ack-'));
+const counters = { panelOpenCount: 0, unexpectedPanelOpenCount: 0, controllerRemountCount: 0,
+  horizontalOverflowCount: 0, staleApplicationAckCount: 0, staleAnalysisDisplayCount: 0, responsiveScreenshotsCaptured: 0 };
+
+// Keep the original fail-fast assertions and count the actual sampled violations.
+function checkObservation(counter, violated, description) {
+  counters[counter] += Number(violated);
+  assert.equal(violated, false, description);
+}
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const responsiveViewports = [
@@ -40,7 +54,7 @@ function startProcess(command, args, options) {
 }
 
 async function createBrowserPage() {
-  const response = await fetch(`http://127.0.0.1:${debugPort}/json/new?${encodeURIComponent(appUrl)}`, { method: 'PUT' });
+  const response = await fetch(`http://127.0.0.1:${debugPort}/json/new?about:blank`, { method: 'PUT' });
   assert.equal(response.ok, true, `Chrome target creation failed: ${response.status}`);
   return response.json();
 }
@@ -61,6 +75,12 @@ function connectCdp(url) {
       return;
     }
     if (message.method === 'Network.webSocketFrameSent' || message.method === 'Network.webSocketFrameReceived') {
+      if (message.method === 'Network.webSocketFrameReceived') {
+        try {
+          const frame = JSON.parse(message.params.response.payloadData);
+          if (frame.type === 'error' && frame.code === 'STALE_APPLICATION_ACK') counters.staleApplicationAckCount++;
+        } catch { /* Development HMR can carry non-protocol frames. */ }
+      }
       frames.push({
         direction: message.method.endsWith('Sent') ? 'sent' : 'received',
         timestamp: Date.now(),
@@ -242,10 +262,10 @@ async function assertResponsivePanelLayout(cdp, width, sessionEngaged) {
     assert.equal(layout.panelVisible, true, `Desktop persistent sidebar hidden at ${width}px`);
   } else if (!sessionEngaged) {
     assert.equal(layout.stripVisible, false, `Idle compact strip visible at ${width}px`);
-    assert.equal(layout.panelVisible, false, `Idle compact panel visible at ${width}px`);
+    checkObservation('unexpectedPanelOpenCount', layout.panelVisible, `Idle compact panel visible at ${width}px`);
   } else {
     assert.equal(layout.stripVisible, true, `Compact status strip hidden at ${width}px`);
-    assert.equal(layout.panelVisible, false, `Collapsed panel visible at ${width}px`);
+    checkObservation('unexpectedPanelOpenCount', layout.panelVisible, `Collapsed panel visible at ${width}px`);
     assert.equal(layout.panelAriaHidden, 'true', `Collapsed panel not hidden semantically at ${width}px`);
   }
 }
@@ -259,15 +279,17 @@ async function exerciseResponsivePanel(cdp, modeLabel) {
   assert.equal(opened, true, `${modeLabel} compact status could not open panel`);
   await waitUntil(async () => (await responsivePanelLayout(cdp))?.expanded === 'true', 2_000, `${modeLabel} mobile panel expansion`);
   let panel = await responsivePanelLayout(cdp);
+  counters.panelOpenCount += Number(panel.expanded === 'true');
   assert.equal(panel.panelRole, 'dialog');
   assert.equal(panel.panelVisible, true);
   assert.equal(panel.bodyOverflow, 'hidden');
   assert.equal(panel.backdrop, true);
-  assert.equal(await evaluate(cdp, `window.__responsiveShellSentinel === document.querySelector('[data-product-app-shell]')`), true, `${modeLabel} shell remounted while opening panel`);
-  assert.equal(await evaluate(cdp, `window.__responsiveBoardSentinel === document.querySelector('[aria-label="Chessboard"]')`), true, `${modeLabel} board region remounted while opening panel`);
-  assert.equal(await evaluate(cdp, `window.__responsiveSidebarSentinel === document.querySelector('[aria-label="Session panel"]')`), true, `${modeLabel} sidebar region remounted while opening panel`);
+  checkObservation('controllerRemountCount', !await evaluate(cdp, `window.__responsiveShellSentinel === document.querySelector('[data-product-app-shell]')`), `${modeLabel} shell remounted while opening panel`);
+  checkObservation('controllerRemountCount', !await evaluate(cdp, `window.__responsiveBoardSentinel === document.querySelector('[aria-label="Chessboard"]')`), `${modeLabel} board region remounted while opening panel`);
+  checkObservation('controllerRemountCount', !await evaluate(cdp, `window.__responsiveSidebarSentinel === document.querySelector('[aria-label="Session panel"]')`), `${modeLabel} sidebar region remounted while opening panel`);
   let screenshot = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 35, captureBeyondViewport: false });
   assert.ok(screenshot.data.length > 100, `${modeLabel} mobile expanded screenshot failed`);
+  counters.responsiveScreenshotsCaptured++;
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape' });
   await waitUntil(async () => (await responsivePanelLayout(cdp))?.expanded === 'false', 2_000, `${modeLabel} Escape collapse`);
@@ -278,25 +300,27 @@ async function exerciseResponsivePanel(cdp, modeLabel) {
   await evaluate(cdp, `document.querySelector('[data-compact-status]')?.click()`);
   await waitUntil(async () => (await responsivePanelLayout(cdp))?.expanded === 'true', 2_000, `${modeLabel} tablet panel expansion`);
   panel = await responsivePanelLayout(cdp);
+  counters.panelOpenCount += Number(panel.expanded === 'true');
   assert.equal(panel.panelRole, 'region');
   assert.equal(panel.bodyOverflow, '');
   screenshot = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 35, captureBeyondViewport: false });
   assert.ok(screenshot.data.length > 100, `${modeLabel} tablet expanded screenshot failed`);
+  counters.responsiveScreenshotsCaptured++;
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1194, height: 834, deviceScaleFactor: 1, mobile: false });
   await sleep(100);
   assert.equal((await responsivePanelLayout(cdp)).expanded, 'true', `${modeLabel} panel state changed across orientation`);
-  assert.equal(await evaluate(cdp, `window.__responsiveShellSentinel === document.querySelector('[data-product-app-shell]')`), true, `${modeLabel} shell remounted across orientation`);
-  assert.equal(await evaluate(cdp, `window.__responsiveBoardSentinel === document.querySelector('[aria-label="Chessboard"]')`), true, `${modeLabel} board region remounted across orientation`);
-  assert.equal(await evaluate(cdp, `window.__responsiveSidebarSentinel === document.querySelector('[aria-label="Session panel"]')`), true, `${modeLabel} sidebar region remounted across orientation`);
+  checkObservation('controllerRemountCount', !await evaluate(cdp, `window.__responsiveShellSentinel === document.querySelector('[data-product-app-shell]')`), `${modeLabel} shell remounted across orientation`);
+  checkObservation('controllerRemountCount', !await evaluate(cdp, `window.__responsiveBoardSentinel === document.querySelector('[aria-label="Chessboard"]')`), `${modeLabel} board region remounted across orientation`);
+  checkObservation('controllerRemountCount', !await evaluate(cdp, `window.__responsiveSidebarSentinel === document.querySelector('[aria-label="Session panel"]')`), `${modeLabel} sidebar region remounted across orientation`);
   await evaluate(cdp, `document.querySelector('[aria-label="Collapse session panel"]')?.click()`);
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-  return { panelOpenCount: 2, unexpectedPanelOpenCount: 0, controllerRemountCount: 0 };
 }
 
 async function exerciseFullscreen(cdp, width, height) {
   await cdp.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 768 });
   await evaluate(cdp, `window.__fullscreenShellSentinel = document.querySelector('[data-product-app-shell]'); true`);
-  const entered = await cdp.send('Runtime.evaluate', { expression: 'document.documentElement.requestFullscreen().then(() => true).catch(() => false)', awaitPromise: true, returnByValue: true, userGesture: true });
+  await cdp.send('Page.bringToFront');
+  const entered = await cdp.send('Runtime.evaluate', { expression: 'document.documentElement.requestFullscreen().then(() => true).catch(error => error.message)', awaitPromise: true, returnByValue: true, userGesture: true });
   assert.equal(entered.result.value, true, `Fullscreen entry failed at ${width}x${height}`);
   await waitUntil(() => evaluate(cdp, `document.querySelector('[data-product-app-shell]')?.getAttribute('data-fullscreen') === 'true'`), 2_000, 'fullscreen shell state');
   const state = await evaluate(cdp, `(() => ({
@@ -305,16 +329,16 @@ async function exerciseFullscreen(cdp, width, height) {
     footerDisplay: getComputedStyle(document.querySelector('[data-product-app-shell] > footer')).display,
     horizontalOverflow: document.documentElement.scrollWidth > window.innerWidth + 1,
   }))()`);
-  assert.equal(state.sameShell, true, 'Fullscreen remounted the application shell');
+  checkObservation('controllerRemountCount', !state.sameShell, 'Fullscreen remounted the application shell');
   assert.equal(state.headerDisplay, 'none');
   assert.equal(state.footerDisplay, 'none');
-  assert.equal(state.horizontalOverflow, false);
+  checkObservation('horizontalOverflowCount', state.horizontalOverflow);
   const screenshot = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 35, captureBeyondViewport: false });
   assert.ok(screenshot.data.length > 100);
+  counters.responsiveScreenshotsCaptured++;
   await cdp.send('Runtime.evaluate', { expression: 'document.exitFullscreen()', awaitPromise: true, userGesture: true });
   await waitUntil(() => evaluate(cdp, `document.querySelector('[data-product-app-shell]')?.getAttribute('data-fullscreen') === 'false'`), 2_000, 'fullscreen exit');
-  assert.equal(await evaluate(cdp, `window.__fullscreenShellSentinel === document.querySelector('[data-product-app-shell]')`), true, 'Fullscreen exit remounted shell');
-  return { controllerRemountCount: 0, horizontalOverflowCount: 0 };
+  checkObservation('controllerRemountCount', !await evaluate(cdp, `window.__fullscreenShellSentinel === document.querySelector('[data-product-app-shell]')`), 'Fullscreen exit remounted shell');
 }
 
 async function verifyFairPlayResponsiveLayout(cdp, expectedState) {
@@ -340,7 +364,7 @@ async function verifyFairPlayResponsiveLayout(cdp, expectedState) {
     })()`);
     assert.ok(layout, `Fair Play sidebar missing at ${width}x${height}`);
     assert.equal(layout.state, expectedState, `Unexpected Fair Play state at ${width}x${height}`);
-    assert.equal(layout.horizontalOverflow, false, `Fair Play horizontal overflow at ${width}x${height}`);
+    checkObservation('horizontalOverflowCount', layout.horizontalOverflow, `Fair Play horizontal overflow at ${width}x${height}`);
     assert.ok(layout.left >= -1 && layout.right <= layout.viewportWidth + 1, `Fair Play sidebar clipped at ${width}x${height}`);
     assert.equal(layout.sharedActions, true, `Shared Fair Play actions missing at ${width}x${height}`);
     if (expectedState !== 'idle') assert.equal(layout.sharedHistory, true, `Shared Fair Play history missing at ${width}x${height}`);
@@ -350,6 +374,7 @@ async function verifyFairPlayResponsiveLayout(cdp, expectedState) {
     await assertResponsivePanelLayout(cdp, width, expectedState !== 'idle');
     const screenshot = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 35, captureBeyondViewport: false });
     assert.ok(screenshot.data.length > 100, `Fair Play screenshot capture failed at ${width}x${height}`);
+    counters.responsiveScreenshotsCaptured++;
   }
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
 }
@@ -379,7 +404,7 @@ async function verifyTrainingResponsiveLayout(cdp, expectedState) {
     })()`);
     assert.ok(layout, `Training sidebar missing at ${width}x${height}`);
     assert.equal(layout.state, expectedState, `Unexpected Training state at ${width}x${height}`);
-    assert.equal(layout.horizontalOverflow, false, `Horizontal overflow at ${width}x${height}`);
+    checkObservation('horizontalOverflowCount', layout.horizontalOverflow, `Horizontal overflow at ${width}x${height}`);
     assert.ok(layout.left >= -1 && layout.right <= layout.viewportWidth + 1, `Sidebar clipped at ${width}x${height}`);
     assert.equal(layout.sharedActions, true, `Shared Training actions missing at ${width}x${height}`);
     if (expectedState !== 'idle') {
@@ -392,6 +417,7 @@ async function verifyTrainingResponsiveLayout(cdp, expectedState) {
     await assertResponsivePanelLayout(cdp, width, expectedState !== 'idle');
     const screenshot = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 35, captureBeyondViewport: false });
     assert.ok(screenshot.data.length > 100, `Screenshot capture failed at ${width}x${height}`);
+    counters.responsiveScreenshotsCaptured++;
   }
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
 }
@@ -421,7 +447,7 @@ async function verifyAnalysisResponsiveLayout(cdp, expectedState) {
     })()`);
     assert.ok(layout, `Analysis sidebar missing at ${width}x${height}`);
     assert.equal(layout.state, expectedState, `Unexpected Analysis state at ${width}x${height}`);
-    assert.equal(layout.horizontalOverflow, false, `Analysis horizontal overflow at ${width}x${height}`);
+    checkObservation('horizontalOverflowCount', layout.horizontalOverflow, `Analysis horizontal overflow at ${width}x${height}`);
     assert.ok(layout.left >= -1 && layout.right <= layout.viewportWidth + 1, `Analysis sidebar clipped at ${width}x${height}`);
     assert.equal(layout.sharedActions, true, `Shared Analysis actions missing at ${width}x${height}`);
     if (expectedState !== 'idle') {
@@ -435,6 +461,7 @@ async function verifyAnalysisResponsiveLayout(cdp, expectedState) {
     await assertResponsivePanelLayout(cdp, width, expectedState !== 'idle');
     const screenshot = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 35, captureBeyondViewport: false });
     assert.ok(screenshot.data.length > 100, `Analysis screenshot capture failed at ${width}x${height}`);
+    counters.responsiveScreenshotsCaptured++;
   }
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
 }
@@ -462,6 +489,7 @@ async function assertCurrentAnalysisSnapshot(cdp) {
     if (!(sidebar instanceof HTMLElement)) return null;
     return { requestId: Number(sidebar.dataset.analysisRequestId), fen: sidebar.dataset.analysisSnapshotFen };
   })()`);
+  checkObservation('staleAnalysisDisplayCount', displayed?.requestId !== latestRequest.requestId || displayed?.fen !== latestRequest.fen, 'Analysis displayed another position');
   assert.deepEqual(displayed, { requestId: latestRequest.requestId, fen: latestRequest.fen });
 }
 
@@ -484,29 +512,41 @@ async function configureTraining(cdp, reviewDepth = 2, selectMode = true) {
 }
 
 async function run() {
-  const interactionCounters = { panelOpenCount: 0, unexpectedPanelOpenCount: 0, controllerRemountCount: 0, horizontalOverflowCount: 0 };
-  startProcess(process.execPath, ['dist/server.js'], {
-    cwd: process.cwd(),
-    env: { ...process.env, NODE_ENV: 'production', PORT: String(appPort), ENGINE_PATH: '../engine/chess-engine' },
-  });
+  if (!existingPort) {
+    const server = startProcess(process.execPath, ['dist/server.js'], {
+      cwd: process.cwd(),
+      env: { ...process.env, NODE_ENV: 'production', PORT: String(appPort), BITBOARD_HOST: '127.0.0.1' },
+    });
+    let listening = false;
+    server.stdout.on('data', chunk => { if (String(chunk).includes('Bitboard production listening')) listening = true; });
+    await waitUntil(() => {
+      if (server.exitCode !== null || server.signalCode) throw new Error('Test application exited before listening');
+      return listening;
+    }, 20_000, 'owned production listener');
+  }
   await waitUntil(async () => {
     try { return (await fetch(appUrl)).ok; } catch { return false; }
-  }, 20_000, 'production server');
+  }, 20_000, 'application server');
 
   startProcess(chromeBinary, [
     '--headless=new', '--no-sandbox', '--disable-gpu',
-    `--remote-debugging-port=${debugPort}`,
-    `--user-data-dir=/tmp/bitboard-result-ack-${process.pid}`,
+    '--remote-debugging-port=0',
+    `--user-data-dir=${profileDir}`,
     'about:blank',
   ], { cwd: process.cwd(), env: process.env });
   await waitUntil(async () => {
-    try { return (await fetch(`http://127.0.0.1:${debugPort}/json/version`)).ok; } catch { return false; }
+    try {
+      debugPort = Number(readFileSync(join(profileDir, 'DevToolsActivePort'), 'utf8').split('\n')[0]);
+      return (await fetch(`http://127.0.0.1:${debugPort}/json/version`)).ok;
+    } catch { return false; }
   }, 10_000, 'Chrome debugging endpoint');
 
   const target = await createBrowserPage();
   const cdp = connectCdp(target.webSocketDebuggerUrl);
   await new Promise(resolve => cdp.socket.once('open', resolve));
   await Promise.all([cdp.send('Page.enable'), cdp.send('Runtime.enable'), cdp.send('Network.enable')]);
+  await cdp.send('Page.navigate', { url: appUrl });
+  await waitUntil(() => messages(cdp, 'received', 'ready').length > 0, 30_000, 'hydrated page and ready engine');
   await waitUntil(() => evaluate(cdp, `document.body?.innerText.includes('Fair Play') ?? false`), 10_000, 'application page');
   const accessiblePiece = await evaluate(cdp, `(() => {
     const piece = document.querySelector('[data-piece]');
@@ -559,9 +599,9 @@ async function run() {
   const clockTransitions = await evaluate(cdp, `window.__fairClockObserver?.disconnect(); window.__fairClockTransitions`);
   assert.equal(clockTransitions.flat().some(label => label?.startsWith('Engine,') && label.includes('active clock')), true, 'Engine clock ownership was never rendered');
   await verifyFairPlayResponsiveLayout(cdp, 'active');
-  Object.assign(interactionCounters, addCounters(interactionCounters, await exerciseResponsivePanel(cdp, 'Fair Play')));
-  Object.assign(interactionCounters, addCounters(interactionCounters, await exerciseFullscreen(cdp, 1440, 900)));
-  Object.assign(interactionCounters, addCounters(interactionCounters, await exerciseFullscreen(cdp, 390, 844)));
+  await exerciseResponsivePanel(cdp, 'Fair Play');
+  await exerciseFullscreen(cdp, 1440, 900);
+  await exerciseFullscreen(cdp, 390, 844);
   await clickButton(cdp, 'Resign');
   await clickButton(cdp, 'Confirm resign');
   await waitUntil(() => evaluate(cdp, `document.querySelector('[data-fair-play-state]')?.getAttribute('data-fair-play-state') === 'completed'`), 5_000, 'completed Fair Play session');
@@ -586,16 +626,18 @@ async function run() {
   assert.equal(messages(cdp, 'received', 'error').some(frame => frame.message.code === 'STALE_APPLICATION_ACK'), false);
   assert.equal(messages(cdp, 'sent', 'resultAck').some(frame => frame.message.requestId === firstRoot.requestId), false);
   await verifyTrainingResponsiveLayout(cdp, 'player-turn');
-  Object.assign(interactionCounters, addCounters(interactionCounters, await exerciseResponsivePanel(cdp, 'Training')));
+  await exerciseResponsivePanel(cdp, 'Training');
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   await evaluate(cdp, `document.querySelector('[data-compact-status]')?.click()`);
+  counters.panelOpenCount += Number((await responsivePanelLayout(cdp)).expanded === 'true');
   const hintsBefore = messages(cdp, 'sent', 'analyze').filter(frame => frame.message.purpose === 'training-hint').length;
   await clickButton(cdp, 'Request hint');
   await waitUntil(() => evaluate(cdp, `document.body.innerText.includes('Next hint') && !document.body.innerText.includes('Preparing a hint for this position')`), 20_000, 'completed Training hint from mobile panel');
   assert.ok(messages(cdp, 'sent', 'analyze').filter(frame => frame.message.purpose === 'training-hint').length >= hintsBefore, 'Training hint request count regressed');
   await sleep(1_000);
   await evaluate(cdp, `document.querySelector('[aria-label="Collapse session panel"]')?.click()`);
-  interactionCounters.panelOpenCount += 1;
+  const trainingResultAckCount = messages(cdp, 'sent', 'resultAck').length;
+  assert.equal(trainingResultAckCount, 1);
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
 
   // Analysis: every snapshot is informational and position-scoped.
@@ -624,7 +666,7 @@ async function run() {
   assert.equal(messages(cdp, 'sent', 'analyze').filter(frame => frame.message.purpose === 'analysis').at(-1).message.multiPv, 2);
   await assertCurrentAnalysisSnapshot(cdp);
   await verifyAnalysisResponsiveLayout(cdp, 'analyzing');
-  Object.assign(interactionCounters, addCounters(interactionCounters, await exerciseResponsivePanel(cdp, 'Analysis')));
+  await exerciseResponsivePanel(cdp, 'Analysis');
 
   await clickButton(cdp, 'Stop analysis');
   await waitUntil(() => evaluate(cdp, `document.querySelector('[data-analysis-state]')?.getAttribute('data-analysis-state') === 'stopped'`), 5_000, 'stopped Analysis state');
@@ -656,6 +698,8 @@ async function run() {
   await waitUntil(() => messages(cdp, 'sent', 'analyze').filter(frame => frame.message.purpose === 'analysis').length > requestsBeforeNavigation, 10_000, 'PGN navigation Analysis request');
   assert.equal(messages(cdp, 'sent', 'resultAck').length, acknowledgmentsBeforeAnalysisMove);
 
+  const analysisResultAckCount = messages(cdp, 'sent', 'resultAck').length - trainingResultAckCount;
+  assert.equal(analysisResultAckCount, 0);
   // Delayed Training messages after a mode switch cannot acknowledge in Analysis.
   await cdp.send('Page.reload', { ignoreCache: true });
   await sleep(1_000);
@@ -686,27 +730,24 @@ async function run() {
   assert.equal(finalClocks.clocks.some(clock => clock.label.includes('active clock')), false);
   assert.equal(await evaluate(cdp, `document.body.innerText.includes('wins on Time')`), true, 'Timeout result was not presented');
 
+  assert.equal(counters.staleApplicationAckCount, 0);
   await cdp.send('Page.close');
   console.log(JSON.stringify({
     status: 'passed',
-    trainingResultAckCount: 1,
-    analysisResultAckCount: 0,
+    trainingResultAckCount,
+    analysisResultAckCount,
     delayedModeSwitchResultAckCount: acknowledgmentsAtModeSwitch,
-    staleApplicationAckCount: 0,
-    staleAnalysisDisplayCount: 0,
-    responsiveScreenshotsCaptured: responsiveViewports.length * 8 + 8,
-    ...interactionCounters,
+    ...counters,
   }));
-}
-
-function addCounters(current, added) {
-  return Object.fromEntries(Object.keys(current).map(key => [key, current[key] + (added[key] ?? 0)]));
 }
 
 try {
   await run();
 } finally {
-  for (const child of children.reverse()) {
-    if (child.exitCode === null) child.kill('SIGTERM');
-  }
+  await Promise.all(children.reverse().map(child => new Promise(resolve => {
+    if (child.exitCode !== null || child.signalCode) { resolve(); return; }
+    child.once('exit', resolve);
+    child.kill('SIGTERM');
+  })));
+  rmSync(profileDir, { recursive: true, force: true, maxRetries: 3 });
 }

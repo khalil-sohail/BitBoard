@@ -3,22 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "npm run dev:full",
-    "dev:frontend": "node scripts/run-with-port.mjs frontend development -- next dev",
-    "dev:backend": "node scripts/run-with-port.mjs backend development BACKEND_ONLY=true ENGINE_PATH=../engine/chess-engine -- ts-node --project tsconfig.server.json server.ts",
-    "dev:full": "node scripts/run-with-port.mjs full-stack development ENGINE_PATH=../engine/chess-engine -- ts-node --project tsconfig.server.json server.ts",
-    "dev:engine": "make -C ../engine",
-    "dev:server": "npm run dev:backend",
-    "dev:all": "npm run dev:engine && npm run dev:full",
-    "build": "npm run build:all",
-    "build:frontend": "next build",
-    "build:server": "tsc --project tsconfig.server.json",
-    "build:all": "npm run build:frontend && npm run build:server",
-    "start": "npm run start:full",
-    "start:frontend": "node scripts/run-with-port.mjs frontend production -- node scripts/start-standalone.mjs",
-    "start:backend": "node scripts/run-with-port.mjs backend production BACKEND_ONLY=true -- node dist/server.js",
-    "start:full": "node scripts/run-with-port.mjs full-stack production -- node dist/server.js",
-    "start:server": "npm run start:full",
+    "dev": "make -C .. dev",
+    "build": "next build && tsc --project tsconfig.server.json",
+    "start": "make -C .. prod",
     "lint": "eslint",
     "typecheck": "tsc --noEmit --pretty false",
     "test:queue": "ts-node --project tsconfig.server.json src/lib/engine-session.queue.test.ts",
@@ -52,13 +39,13 @@
     "test:server": "npm run test:config && npm run test:queue && npm run test:protocol && npm run test:fair-play && npm run test:engine-filter && npm run test:evaluation && npm run test:difficulty && npm run test:terminal && npm run test:time-policy && npm run test:search-policy && npm run test:promotion && npm run test:training-hint && npm run test:training-machine && npm run test:board-arrows && npm run test:ownership && npm run test:accessibility && npm run test:layout && npm run test:controller && npm run test:gameplay-integration && npm run test:setup && npm run test:fair-play-ui && npm run test:training-ui && npm run test:analysis-ui && npm run test:live-data && npm run test:responsive-session && npm run test:result-acknowledgment"
   },
   "dependencies": {
+    "@next/env": "16.2.9",
     "chess.js": "^1.4.0",
     "next": "^16.2.9",
     "react": "^19.2.7",
     "react-chessboard": "^5.10.0",
     "react-dom": "^19.2.7",
     "recharts": "^3.8.1",
-    "ts-node": "^10.9.2",
     "ws": "^8.21.0"
   },
   "devDependencies": {
@@ -70,6 +57,7 @@
     "eslint": "^9",
     "eslint-config-next": "^16.2.9",
     "tailwindcss": "^4",
+    "ts-node": "^10.9.2",
     "typescript": "^5"
   },
   "overrides": {

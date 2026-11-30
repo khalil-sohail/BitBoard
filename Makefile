@@ -1,3 +1,42 @@
+.DEFAULT_GOAL := help
+.PHONY: help setup native dev build prod test clean FORCE
+
+help:
+	@printf '%s\n' 'make setup    Install locked website dependencies' 'make dev      Run the development application with frontend hot reload' 'make build    Build the optimized engine, frontend and backend' 'make prod     Build as needed and run the production application' 'make test     Run native, protocol, UI and real-engine integration tests' 'make verify   Run tests, lint, types, production build and Chrome regression' 'make clean    Remove generated application builds' 'Native engine: make -C engine test or print-config' 'Offline tuning: make tune-estimate RELEASE_ID=<id> and related targets in README.md'
+
+setup:
+	cd website && npm ci --no-audit --no-fund
+
+native:
+	$(MAKE) -C engine all
+
+dev: native
+	cd website && NODE_ENV=development TS_NODE_PROJECT=tsconfig.server.json exec node -r ts-node/register server.ts
+
+# Directory mtimes catch source removals. Failed builds must never be reused.
+WEB_INPUTS := $(shell find website/src website/public -print) $(wildcard website/*.ts website/*.json website/*.mjs website/.env*) Makefile
+WEB_BUILD := website/.next/.application-built
+ifeq ($(and $(wildcard website/.next/BUILD_ID),$(wildcard website/dist/server.js)),)
+$(WEB_BUILD): FORCE
+endif
+
+$(WEB_BUILD): $(WEB_INPUTS)
+	@rm -f $@
+	cd website && npm run build
+	@touch $@
+
+build: native $(WEB_BUILD)
+
+prod: build
+	cd website && NODE_ENV=production exec node dist/server.js
+
+test: verify-engine
+	cd website && npm run test:server && npm run test:fair-play-integration
+
+clean:
+	$(MAKE) -C engine fclean
+	rm -rf website/.next website/dist website/tsconfig.tsbuildinfo
+
 .PHONY: verify verify-engine verify-website tune tune-estimate tune-resume tune-inspect tune-verify tune-clean tuning-clean-all tune-match tune-promote-prepare tuning-promotion-inspect tuning-promotion-prepare tuning-promotion-verify tuning-promotion-promote tuning-promotion-rollback engine-release
 
 override TUNING_GENERATED_DIRS := tuning/annotations tuning/builds tuning/candidates tuning/datasets tuning/features tuning/promotion tuning/runs tuning/search tuning/selections tuning/time tuning/validation
@@ -63,21 +102,14 @@ tuning-clean-all:
 	echo "Removed $$removed generated entries from: $(TUNING_GENERATED_DIRS)"; \
 	echo "Preserved: tuning/pgn tuning/engines tuning/profiles tuning/schema tuning/parameter-registry.json tuning/pipeline-config.json tuning/promotion-policy.json"
 
-verify: verify-engine verify-website
+verify: verify-website
 
-verify-engine:
-	@printf '\n==> Engine tests\n'
+verify-engine: native
 	$(MAKE) -C engine test
 
-verify-website:
-	@printf '\n==> Website lint\n'
-	cd website && npm run lint
-	@printf '\n==> Website type-check\n'
-	cd website && npm run typecheck
-	@printf '\n==> WebSocket queue and protocol tests\n'
-	cd website && npm run test:server
-	@printf '\n==> Website production build\n'
-	cd website && npm run build
+verify-website: test build
+	cd website && npm run lint && npm run typecheck
+	cd website && npm run test:result-acknowledgment-integration
 
 tuning-promotion-inspect:
 	@test -n "$(CANDIDATE)" || (echo "CANDIDATE is required" >&2; exit 2)

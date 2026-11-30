@@ -167,6 +167,7 @@ interface QueuedClient {
 interface EnginePoolOptions {
   maxConcurrent?: number;
   enginePath?: string;
+  bookPath?: string;
   idleTimeoutMs?: number;
   sessionMaxMs?: number;
   searchWatchdogToleranceMs?: number;
@@ -184,10 +185,12 @@ const STOP_ACK_TIMEOUT_MS = 2_000;
 const DEPTH_SEARCH_WATCHDOG_MS = 60_000;
 
 export class EnginePoolManager {
+  private children = new Set<ChildProcess>();
   private active = new Map<string, EngineSession>();
   private waitQueue: QueuedClient[] = [];
   private maxConcurrent: number;
   private enginePathOverride?: string;
+  private bookPath?: string;
   private idleTimeoutMs: number;
   private sessionMaxMs: number;
   private searchWatchdogToleranceMs: number;
@@ -199,6 +202,7 @@ export class EnginePoolManager {
   public constructor(options: EnginePoolOptions = {}) {
     this.maxConcurrent = options.maxConcurrent ?? DEFAULT_MAX_CONCURRENT;
     this.enginePathOverride = options.enginePath;
+    this.bookPath = options.bookPath;
     this.idleTimeoutMs = options.idleTimeoutMs ?? IDLE_TIMEOUT_MS;
     this.sessionMaxMs = options.sessionMaxMs ?? SESSION_MAX_MS;
     this.searchWatchdogToleranceMs = options.searchWatchdogToleranceMs ?? SEARCH_WATCHDOG_TOLERANCE_MS;
@@ -224,6 +228,24 @@ export class EnginePoolManager {
       }
       this.enqueueClient(ws, id);
     }
+  }
+
+  public async shutdown() {
+    // Include children already retiring after disconnection or recovery.
+    const exits = Array.from(this.children, child => new Promise<void>(resolve => {
+      if (!child.pid || child.exitCode !== null || child.signalCode) { resolve(); return; }
+      child.once('close', () => resolve());
+    }));
+    // Remove waiters first so releasing an active slot cannot start a new child.
+    for (const entry of this.waitQueue.splice(0)) {
+      entry.removeCloseListener();
+      entry.ws.close();
+    }
+    for (const session of this.active.values()) {
+      if (session.awaitingMoveApplication) clearTimeout(session.awaitingMoveApplication.timer);
+      this.terminateSession(session.id, 'shutdown');
+    }
+    await Promise.all(exits);
   }
 
   public getDebugState() {
@@ -341,9 +363,14 @@ export class EnginePoolManager {
       return;
     }
 
-    const engineProcess = this.spawnEngineProcess(enginePath, ['--mode=gui'], {
+    const args = ['--mode=gui'];
+    if (this.bookPath) args.push(`--book=${this.bookPath}`);
+    const engineProcess = this.spawnEngineProcess(enginePath, args, {
       cwd: path.dirname(enginePath),
     });
+
+    this.children.add(engineProcess);
+    engineProcess.once('close', () => this.children.delete(engineProcess));
 
     const sessionGeneration = (this.sessionGenerations.get(id) ?? 0) + 1;
     this.sessionGenerations.set(id, sessionGeneration);
@@ -1421,7 +1448,7 @@ export class EnginePoolManager {
       }
     }
 
-    if (session.process.stdin) {
+    if (reason !== 'shutdown' && session.process.stdin?.writable) {
       writeUciCommand(session.process.stdin, 'quit');
     }
 
@@ -1577,5 +1604,3 @@ function buildValidatedPonderPlan(
     searchContext,
   };
 }
-
-export const enginePool = new EnginePoolManager();

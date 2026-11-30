@@ -293,7 +293,21 @@ async function testImmediateDisconnectAroundEnqueue(): Promise<void> {
   assert.deepEqual(pool.getDebugState().activeIds, []);
 }
 
+async function testServerShutdownDrainsWaitersBeforeEngines(): Promise<void> {
+  const pool = createPool();
+  const active = new MockSocket();
+  const queued = new MockSocket();
+  pool.handleConnection(active.asWebSocket(), 'active');
+  await waitForMessage(active, 'ready');
+  pool.handleConnection(queued.asWebSocket(), 'queued');
+  await pool.shutdown();
+  assert.equal(queued.readyState, WebSocket.CLOSED);
+  assert.equal(queued.messagesOfType('ready').length, 0);
+  assert.deepEqual(pool.getDebugState(), { activeIds: [], queuedIds: [] });
+}
+
 async function run(): Promise<void> {
+  await testServerShutdownDrainsWaitersBeforeEngines();
   await testDisconnectWhileQueued();
   await testQueuePositionsUpdate();
   await testDeadSocketSkippedDuringAssignment();

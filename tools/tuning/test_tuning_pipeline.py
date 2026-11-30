@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import tuning_pipeline as pipeline
@@ -71,6 +72,11 @@ class PgnDiscoveryTests(unittest.TestCase):
 
 class StateAndResumeTests(unittest.TestCase):
     def setUp(self) -> None:
+        # Resume tests fingerprint a real, tracked corpus without reading the operator's PGNs.
+        fixture_dir = Path(__file__).parent / "testdata/pipeline"
+        discovery = patch.object(pipeline, "discover_pgns", return_value=pipeline.discover_pgns(fixture_dir))
+        discovery.start()
+        self.addCleanup(discovery.stop)
         self.base = Path(tempfile.mkdtemp(dir=pipeline.ROOT / "tuning", prefix="pipeline-state-test-"))
         self.runs = self.base / "runs"
         self.subject = pipeline.Pipeline("unit-v1", "prototype", run_root=self.runs)
@@ -169,7 +175,7 @@ class InterfaceAndDocumentationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.makefile = (pipeline.ROOT / "Makefile").read_text(encoding="utf-8")
-        cls.docs = (pipeline.ROOT / "docs/TUNING_PIPELINE.md").read_text(encoding="utf-8")
+        cls.docs = (pipeline.ROOT / "README.md").read_text(encoding="utf-8")
 
     def test_make_requires_release_id(self) -> None:
         result = subprocess.run(["make", "tune"], cwd=pipeline.ROOT, text=True, capture_output=True)

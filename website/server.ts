@@ -1,83 +1,93 @@
-import { createServer } from 'http';
-import { parse } from 'url';
+import { createServer } from 'node:http';
+import type { Socket } from 'node:net';
 import next from 'next';
 import { WebSocketServer } from 'ws';
-import { enginePool } from './src/lib/engine-session';
-import { loadServerEnvironment, resolveRuntimePort } from './src/lib/server-config';
+import { EnginePoolManager } from './src/lib/engine-session';
+import { loadServerEnvironment, resolveRuntimeConfig, validateEngineResources } from './src/lib/server-config';
 
-const dev = process.env.NODE_ENV !== 'production';
-loadServerEnvironment(process.cwd(), dev);
+async function main() {
+  const dev = process.env.NODE_ENV === 'development';
+  loadServerEnvironment(process.cwd(), dev);
+  const { hostname, port, enginePath, bookPath } = resolveRuntimeConfig(process.env, process.cwd());
+  validateEngineResources(enginePath, bookPath);
 
-const hostname = process.env.HOSTNAME || '0.0.0.0';
-const port = resolveRuntimePort();
-
-if (process.env.BACKEND_ONLY === 'true') {
-  const server = createServer((req, res) => {
-    res.statusCode = 200;
-    res.end('Backend OK');
+  const server = createServer();
+  const sockets = new Set<Socket>();
+  server.on('connection', socket => {
+    sockets.add(socket);
+    socket.once('close', () => sockets.delete(socket));
   });
+  const app = next({ dev, hostname, port });
+  const pool = new EnginePoolManager({ enginePath, bookPath });
+  const wsServer = new WebSocketServer({ noServer: true });
+  let ready = false;
+  let closing = false;
+  let preparing: Promise<void> | undefined;
+  const shutdown = async () => {
+    if (closing) return;
+    closing = true;
+    ready = false;
+    server.close();
+    const childrenClosed = pool.shutdown();
+    for (const ws of wsServer.clients) ws.terminate();
+    wsServer.close();
+    for (const socket of sockets) socket.destroy();
+    await childrenClosed;
+    await preparing?.catch(() => undefined);
+    await app.close();
+  };
+  const onSignal = () => {
+    if (closing) return;
+    void shutdown().then(() => process.exit(0), error => {
+      console.error('Bitboard shutdown failed:', error);
+      process.exit(1);
+    });
+  };
+  process.on('SIGINT', onSignal);
+  process.on('SIGTERM', onSignal);
 
-  const wss = new WebSocketServer({ noServer: true });
-
-  server.on('upgrade', (request, socket, head) => {
-    const { pathname } = parse(request.url!);
+  // Reserve the port before preparing Next or acquiring any engine sessions.
+  const handle = app.getRequestHandler();
+  server.on('request', (req, res) => {
+    if (!ready) { res.writeHead(503).end('Starting Bitboard'); return; }
+    void handle(req, res).catch(error => {
+      console.error('Request failed', error);
+      if (!res.headersSent) res.writeHead(500);
+      res.end('Internal server error');
+    });
+  });
+  server.on('upgrade', (req, socket, head) => {
+    const pathname = req.url?.split('?')[0];
     if (pathname === '/api/engine') {
-      wss.handleUpgrade(request, socket, head, (ws) => {
-        wss.emit('connection', ws, request);
+      if (!ready) { socket.destroy(); return; }
+      wsServer.handleUpgrade(req, socket, head, ws => {
+        const sessionId = Math.random().toString(36).substring(2, 15);
+        pool.handleConnection(ws, sessionId);
       });
-    } else {
+    } else if (!dev) {
       socket.destroy();
     }
+    // Next installs its own upgrade listener for development hot reload.
   });
-
-  wss.on('connection', (ws) => {
-    const sessionId = Math.random().toString(36).substring(2, 15);
-    enginePool.handleConnection(ws, sessionId);
-  });
-
-  server.listen(port, () => {
-    console.log(`> Backend WS server ready on http://${hostname}:${port}`);
-  });
-} else {
-  // when using middleware `hostname` and `port` must be provided below
-  const app = next({ dev, hostname, port });
-  const handle = app.getRequestHandler();
-
-  app.prepare().then(() => {
-    const server = createServer(async (req, res) => {
-      try {
-        const parsedUrl = parse(req.url!, true);
-        await handle(req, res, parsedUrl);
-      } catch (err) {
-        console.error('Error occurred handling', req.url, err);
-        res.statusCode = 500;
-        res.end('internal server error');
-      }
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, hostname, () => { server.off('error', reject); resolve(); });
     });
-
-    const wss = new WebSocketServer({ noServer: true });
-
-    const upgradeHandler = app.getUpgradeHandler();
-
-    server.on('upgrade', (request, socket, head) => {
-      const { pathname } = parse(request.url!);
-
-      if (pathname === '/api/engine') {
-        wss.handleUpgrade(request, socket, head, (ws) => {
-          wss.emit('connection', ws, request);
-        });
-      } else {
-        upgradeHandler(request, socket, head);
-      }
-    });
-
-    wss.on('connection', (ws) => {
-      const sessionId = Math.random().toString(36).substring(2, 15);
-      enginePool.handleConnection(ws, sessionId);
-    });
-
-    server.listen(port, () => {
-      console.log(`> Ready on http://${hostname}:${port}`);
-    });
-  });
+    if (closing) return;
+    preparing = app.prepare();
+    await preparing;
+    if (closing) return;
+    ready = true;
+    console.log(`Bitboard ${dev ? 'development' : 'production'} listening on http://${hostname.includes(':') ? '[' + hostname + ']' : hostname}:${port}`);
+    console.log(`Engine: ${enginePath}\nOpening book: ${bookPath}`);
+  } catch (error) {
+    await shutdown();
+    throw error;
+  }
 }
+
+main().catch(error => {
+  console.error('Bitboard startup failed:', error.message);
+  process.exitCode = 1;
+});

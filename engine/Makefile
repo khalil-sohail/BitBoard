@@ -29,7 +29,10 @@ all : $(NAME)
 $(NAME): $(OBJS)
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(OBJS) $(LDLIBS) -o $(NAME)
 
-%.o: %.cpp
+# Conservatively rebuild all objects after any engine header or recipe changes.
+# This also covers the generated profile and the Polyglot include file.
+ENGINE_HEADERS := $(wildcard include/*.* include/*/*.*)
+%.o: %.cpp $(ENGINE_HEADERS) Makefile
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 clean :
