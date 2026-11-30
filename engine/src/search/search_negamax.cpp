@@ -42,7 +42,8 @@ int negamax(Board& board, int depth, int alpha, int beta, int colorMultiplier,
 
     const int      originalAlpha = alpha;
     const uint64_t hash          = board.getHash();
-    const size_t   ttIndex       = hash & SearchConstants::TT_SIZE_MASK;
+    const auto table = SearchInternal::transpositionTable();
+    const size_t ttIndex = hash & (table.size() - 1);
 
     // When we are in an exclusion search, the hash should be decorated so we
     // don't accidentally reuse (or pollute) the TT entry of the real node.
@@ -51,7 +52,7 @@ int negamax(Board& board, int depth, int alpha, int beta, int colorMultiplier,
     // ephemeral – they don't need their own TT entries).
     const bool inExclusionSearch = (excludedMove.from >= 0);
 
-    const SearchTypes::TTEntry& entry = SearchInternal::g_TT[ttIndex];
+    const SearchTypes::TTEntry& entry = table[ttIndex];
 
     Move ttBestMove{};
     bool ttHit = false;
@@ -321,7 +322,7 @@ int negamax(Board& board, int depth, int alpha, int beta, int colorMultiplier,
         } else if (bestScore >= beta) {
             flag = SearchTypes::TTFlag::Beta;
         }
-        SearchTypes::TTEntry& slot = SearchInternal::g_TT[ttIndex];
+        SearchTypes::TTEntry& slot = table[ttIndex];
         if (slot.hash == 0ULL || slot.hash == hash || depth >= slot.depth) {
             ttStores.fetch_add(1, std::memory_order_relaxed);
             slot = {hash, depth, flag, bestScore, bestMoveFoundInLoop};

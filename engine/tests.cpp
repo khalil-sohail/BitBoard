@@ -1872,6 +1872,30 @@ void test_uci_output_line_serialization() {
     require(line3 == "bestmove e2e4", "bestmove must follow complete info records");
 }
 
+void test_transposition_table_memory() {
+    using namespace SearchInternal;
+    require(transpositionTable().size() == 1048576, "Standalone default capacity");
+    require(parseHashMiB("1") == 1 && parseHashMiB("32") == 32, "Valid Hash values");
+    for (const auto text : {"", "-1", "0", "1.5", "32x", "1 2", "32769", "18446744073709551616"}) {
+        require(!parseHashMiB(text), "Invalid Hash accepted");
+    }
+    require(parseHashMiB(std::to_string(MAX_HASH_MIB)) == MAX_HASH_MIB, "Maximum Hash");
+    require(tableEntries(MAX_HASH_MIB) * sizeof(SearchTypes::TTEntry) <= MAX_HASH_MIB * MIB,
+            "Maximum table sizing");
+    require(!tableEntries(std::numeric_limits<size_t>::max()), "Overflowing Hash accepted");
+    require(resizeTT(1), "Minimum table");
+    const auto old = transpositionTable();
+    old.back().hash = 1234;
+    require(!resizeTT(8, [](size_t) -> Table { throw std::bad_alloc(); }), "Allocation failure lost");
+    const auto retained = transpositionTable();
+    require(retained.data() == old.data() && retained.size() == old.size() && retained.back().hash == 1234,
+            "Failed resize changed live table");
+    for (size_t mib : {2, 4, 4, 1}) {
+        require(resizeTT(mib) && transpositionTable().size() == tableEntries(mib) && !transpositionTable().back().hash, "Resize/clear");
+    }
+    require(resizeTT(DEFAULT_HASH_MIB), "Restore standalone table");
+}
+
 } // namespace
 
 int main() {
@@ -1881,6 +1905,7 @@ int main() {
     };
 
     const std::vector<TestCase> tests = {
+        {"Transposition table sizing and allocation rollback", test_transposition_table_memory},
         {"Scholar's Mate sequence", test_scholars_mate_sequence},
         {"Illegal move + out-of-turn rejection", test_illegal_move_and_out_of_turn},
         {"Castling through check rejected", test_castling_through_check_rejected},

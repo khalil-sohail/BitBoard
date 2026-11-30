@@ -13,7 +13,6 @@ const MAX_DEPTH = 64;
 const MAX_TIME_MS = 24 * 60 * 60 * 1000;
 const MAX_INCREMENT_MS = 60 * 60 * 1000;
 const MAX_MULTIPV = 8;
-const MAX_HASH_MB = 32768;
 const MAX_BOOK_DEPTH = 100;
 const MAX_REQUEST_ID = Number.MAX_SAFE_INTEGER;
 
@@ -94,7 +93,7 @@ export interface ResultAckMessage {
   failureReason?: string;
 }
 
-export type EngineOptionName = 'Hash' | 'OwnBook' | 'BookDepth' | 'MultiPV' | 'BookSelection' | 'BookSelectionTopN' | 'BookSeed';
+export type EngineOptionName = 'OwnBook' | 'BookDepth' | 'MultiPV' | 'BookSelection' | 'BookSelectionTopN' | 'BookSeed';
 
 export interface SetOptionMessage {
   type: 'setoption';
@@ -543,11 +542,6 @@ function validateSetOptionMessage(record: Record<string, unknown>): ParseResult<
   }
 
   const name = nameResult.value;
-  if (name === 'Hash') {
-    const value = validateInteger(record.value, 'Hash', 1, MAX_HASH_MB, 'INVALID_OPTION');
-    return value.ok === true ? ok({ type: 'setoption', name, value: value.value }) : value;
-  }
-
   if (name === 'BookDepth') {
     const value = validateInteger(record.value, 'BookDepth', 0, MAX_BOOK_DEPTH, 'INVALID_OPTION');
     return value.ok === true ? ok({ type: 'setoption', name, value: value.value }) : value;

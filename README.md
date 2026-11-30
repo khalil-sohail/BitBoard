@@ -40,9 +40,16 @@ No environment file is required. Set overrides in the shell or standard Next env
 |---|---|
 | `PORT` | 3000. Example: `PORT=3100 make prod`. |
 | `BITBOARD_HOST` | 127.0.0.1. Use an explicit address only on a trusted network. |
-| `ENGINE_PATH` | `../engine/chess-engine`. An executable UCI engine compatible with the bridge. |
-| `BOOK_PATH` | `../engine/openings/performance.bin`. A readable Polyglot book, passed explicitly to the child. |
+| `ENGINE_PATH` | `../engine/chess-engine`. A trusted Bitboard-compatible executable supporting the fixed managed Hash handshake. |
+| `BOOK_PATH` | `../engine/openings/performance.bin`. A readable Polyglot book up to 64 MiB, passed explicitly to the child. |
+| `BITBOARD_HASH_MIB` | 32 MiB. Fixed table budget per managed engine, range 1–64. |
+| `BITBOARD_ENGINE_COUNT` | 2 concurrent processes, range 1–4. Additional clients join the existing queue. |
+| `BITBOARD_ENGINE_POOL_MIB` | 320 MiB. Must cover engine count × (Hash + 128 MiB), maximum 768 MiB. |
 | `DEBUG` | Set to `true` for detailed bridge logs. |
+
+Both runtimes validate these integer settings at startup. Each child reserves its Hash budget plus 128 MiB for book loading, search and runtime overhead until process close. One search worker serves each engine. The table is allocated once at startup. Browser sessions cannot resize it. These reservations apply to one server instance. Actual RSS varies, and the host supplies any hard OS memory ceiling.
+
+Standalone UCI retains adjustable Hash sizes up to 32,768 MiB on 64-bit systems. A resize can temporarily hold both tables. Failed allocations preserve the current table.
 
 Launch commands set `NODE_ENV`. Configuration stays on the server. The browser derives its socket URL from the page origin. Startup checks the port, executable and book before accepting sessions.
 
@@ -72,7 +79,7 @@ Tuning never promotes automatically. The candidate executable for this example i
 
 ## Current limitations
 
-Use the application with trusted local clients. Public engine memory limits, dependency security, reconnect behavior, game history/Undo, player ownership on board flip, and some Analysis and native terminal-scoring paths have known defects. Fair Play hides analysis in the interface but still receives engine telemetry. No calibrated Elo, WCAG conformance or production concurrency rating is claimed.
+Use the application with trusted local clients. Dependency security, reconnect behavior, game history/Undo, player ownership on board flip, and some Analysis and native terminal-scoring paths have known defects. Fair Play hides analysis in the interface but still receives engine telemetry. No calibrated Elo, WCAG conformance or production concurrency rating is claimed.
 
 ## Screenshots
 

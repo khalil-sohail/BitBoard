@@ -8,7 +8,7 @@ import { loadServerEnvironment, resolveRuntimeConfig, validateEngineResources } 
 async function main() {
   const dev = process.env.NODE_ENV === 'development';
   loadServerEnvironment(process.cwd(), dev);
-  const { hostname, port, enginePath, bookPath } = resolveRuntimeConfig(process.env, process.cwd());
+  const { hostname, port, enginePath, bookPath, engineResources } = resolveRuntimeConfig(process.env, process.cwd());
   validateEngineResources(enginePath, bookPath);
 
   const server = createServer();
@@ -18,7 +18,7 @@ async function main() {
     socket.once('close', () => sockets.delete(socket));
   });
   const app = next({ dev, hostname, port });
-  const pool = new EnginePoolManager({ enginePath, bookPath });
+  const pool = new EnginePoolManager({ enginePath, bookPath, resources: engineResources });
   const wsServer = new WebSocketServer({ noServer: true });
   let ready = false;
   let closing = false;

@@ -1,4 +1,6 @@
 #include "app/app_options.hpp"
+#include "search/search_internal.hpp"
+#include <stdexcept>
 
 #include <cctype>
 #include <filesystem>
@@ -205,6 +207,16 @@ Options parseOptions(int argc, char* argv[]) {
 
     options.showBoard = !hasFlag(argc, argv, "--no-board");
     options.bookPath = parseBookPath(argc, argv);
+    constexpr std::string_view prefix = "--managed-hash-mib=";
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg(argv[i]);
+        if (arg.starts_with(prefix)) {
+            options.managedHashMiB = SearchInternal::parseHashMiB(arg.substr(prefix.size()));
+            if (!options.managedHashMiB || *options.managedHashMiB > SearchInternal::MAX_MANAGED_HASH_MIB) {
+                throw std::invalid_argument("Invalid --managed-hash-mib");
+            }
+        }
+    }
 
     options.userColor = parseUserColor(argc, argv, message);
     options.aiColor = oppositeColor(options.userColor);

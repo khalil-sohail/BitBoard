@@ -4,6 +4,7 @@
 #include "board.hpp"
 
 #include <string>
+#include <optional>
 
 namespace AppOptions {
 
@@ -19,6 +20,7 @@ struct Options {
     Color userColor = Color::White;
     Color aiColor = Color::Black;
     int searchDepth = 4;
+    std::optional<size_t> managedHashMiB;
     bool showBoard = true;
     bool showHelp = false;
     std::string bookPath = "./openings";

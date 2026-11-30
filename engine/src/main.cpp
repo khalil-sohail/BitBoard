@@ -4,9 +4,10 @@
 #include "app/app_eval_features.hpp"
 #include "app/app_time_policy.hpp"
 #include "board.hpp"
+#include "search/search_internal.hpp"
 #include <iostream>
 
-int main(int argc, char* argv[]) {
+int main(int argc, char* argv[]) try {
     Board board;
     const AppOptions::Options options = AppOptions::parseOptions(argc, argv);
 
@@ -26,11 +27,19 @@ int main(int argc, char* argv[]) {
         return AppEvalFeatures::run(board);
     } else if (options.mode == AppOptions::ExecutionMode::TimePolicy) {
         return AppTimePolicy::run();
-    } else if (options.mode == AppOptions::ExecutionMode::Gui) {
+    }
+    if (!SearchInternal::resizeTT(options.managedHashMiB.value_or(SearchInternal::DEFAULT_HASH_MIB))) {
+        std::cerr << "Unable to initialize transposition table\n";
+        return 1;
+    }
+    if (options.mode == AppOptions::ExecutionMode::Gui) {
         AppUci::runUciMode(board, options);
     } else {
         AppCli::runCliMode(board, options);
     }
 
     return 0;
+} catch (const std::exception& error) {
+    std::cerr << "Engine error: " << error.what() << '\n';
+    return 1;
 }

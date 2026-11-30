@@ -46,6 +46,7 @@ re : fclean all
 test: $(TEST_NAME) $(NAME)
 	./$(TEST_NAME)
 	ENGINE=./$(NAME) ./scripts/test_uci_profile_identity.sh
+	ENGINE=./$(NAME) bash ./scripts/test_uci_hash.sh
 
 tuning-header-test: $(TEST_NAME) $(NAME)
 	./$(TEST_NAME)

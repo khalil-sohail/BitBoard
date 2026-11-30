@@ -276,7 +276,6 @@ void runUciMode(Board& board, const AppOptions::Options& options) {
 
     // Ensure a clean initial state on startup
     SearchInternal::initLMR();
-    SearchInternal::clearTT();
     SearchInternal::clearKillers();
     SearchInternal::clearHistory();
 
@@ -318,7 +317,8 @@ void runUciMode(Board& board, const AppOptions::Options& options) {
             std::ostringstream identity;
             Tuning::reportCompiledProfileIdentity(identity);
             emit(identity.str());
-            emit("option name Hash type spin default 16 min 1 max 32768");
+            emit("option name Hash type spin default ", options.managedHashMiB.value_or(SearchInternal::DEFAULT_HASH_MIB),
+                 " min ", options.managedHashMiB.value_or(1), " max ", options.managedHashMiB.value_or(SearchInternal::MAX_HASH_MIB));
             emit("option name Clear Hash type button");
             emit("option name OwnBook type check default ", OPENING_TUNING.enabled ? "true" : "false");
             emit("option name BookDepth type spin default ", OPENING_TUNING.depthPlies, " min 0 max 100");
@@ -379,14 +379,19 @@ void runUciMode(Board& board, const AppOptions::Options& options) {
             }
 
             if (optName == "Hash") {
-                try {
-                    size_t mb = std::stoull(optValue);
-                    SearchInternal::resizeTT(mb);
-                    emit("info string Hash set to ", mb, " MB (", SearchConstants::TT_SIZE, " entries)");
-                } catch (...) {
-                    emit("info string Invalid Hash value: ", optValue);
+                const auto mib = SearchInternal::parseHashMiB(optValue);
+                if (!mib || (options.managedHashMiB && mib != options.managedHashMiB)) {
+                    emit("info string Invalid Hash value");
+                    continue;
+                }
+                stopSearch();
+                if (SearchInternal::resizeTT(*mib)) {
+                    emit("info string Hash set to ", *mib, " MiB (", SearchInternal::transpositionTable().size(), " entries)");
+                } else {
+                    emit("info string Hash allocation failed; retaining existing table");
                 }
             } else if (optName == "Clear Hash") {
+                stopSearch();
                 SearchInternal::clearTT();
                 emit("info string Transposition table cleared");
             } else if (optName == "OwnBook") {

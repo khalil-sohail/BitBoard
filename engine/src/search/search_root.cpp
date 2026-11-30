@@ -42,10 +42,11 @@ static std::vector<std::string> extractPV(Board& board, const Move& rootMove, in
     std::vector<uint64_t> seenHashes;
     seenHashes.push_back(board.getHash());
 
+    const auto table = SearchInternal::transpositionTable();
     while (static_cast<int>(pv.size()) < maxPVLength) {
         const uint64_t hash = board.getHash();
-        const size_t ttIndex = hash % SearchConstants::TT_SIZE;
-        const SearchTypes::TTEntry& entry = SearchInternal::g_TT[ttIndex];
+        const size_t ttIndex = hash % table.size();
+        const SearchTypes::TTEntry& entry = table[ttIndex];
 
         if (entry.hash != hash || entry.bestMove.from < 0) {
             break;
@@ -350,8 +351,9 @@ std::pair<Move, Move> findBestMove(Board& board, int maxDepth, long long timeLim
     if (bestCompletedMove.from >= 0) {
         board.makeMove(bestCompletedMove);
         const uint64_t pHash = board.getHash();
-        const size_t   pIdx  = pHash & SearchConstants::TT_SIZE_MASK;
-        const SearchTypes::TTEntry& pEntry = SearchInternal::g_TT[pIdx];
+        const auto table = SearchInternal::transpositionTable();
+        const size_t pIdx = pHash & (table.size() - 1);
+        const SearchTypes::TTEntry& pEntry = table[pIdx];
         if (pEntry.hash == pHash && pEntry.bestMove.from >= 0) {
             // Validate the TT ponder move is actually legal
             const std::vector<Move> legal = board.generateLegalMoves();

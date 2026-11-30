@@ -1,5 +1,6 @@
 import { loadEnvConfig } from '@next/env';
 import { accessSync, constants, statSync } from 'node:fs';
+import { engineResourcePolicy, MAX_BOOK_BYTES } from './engine-resources';
 import { resolve } from 'node:path';
 
 export function resolveRuntimeConfig(env: Record<string, string | undefined>, dir: string) {
@@ -11,6 +12,7 @@ export function resolveRuntimeConfig(env: Record<string, string | undefined>, di
   const hostname = env.BITBOARD_HOST ?? '127.0.0.1';
   if (!hostname || hostname.trim() !== hostname) throw new Error('BITBOARD_HOST must be a nonempty hostname or IP address.');
   return {
+    engineResources: engineResourcePolicy(env),
     hostname,
     port,
     enginePath: resolve(dir, env.ENGINE_PATH ?? '../engine/chess-engine'),
@@ -27,6 +29,7 @@ export function validateEngineResources(enginePath: string, bookPath: string) {
       accessSync(path, mode);
       const stat = statSync(path);
       if (!stat.isFile() || !stat.size) throw new Error('expected a nonempty regular file');
+      if (path === bookPath && stat.size > MAX_BOOK_BYTES) throw new Error('managed book exceeds 64 MiB');
       if (path === bookPath && stat.size % 16 !== 0) throw new Error('incomplete Polyglot entry');
     } catch (error) {
       throw new Error(`${label} unavailable at ${path}: ${(error as Error).message}`);

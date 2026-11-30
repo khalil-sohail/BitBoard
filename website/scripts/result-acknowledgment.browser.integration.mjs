@@ -511,6 +511,31 @@ async function configureTraining(cdp, reviewDepth = 2, selectMode = true) {
   await waitUntil(() => messages(cdp, 'received', 'bestmove').length >= 1, 20_000, 'Training root review');
 }
 
+async function checkManagedHashOverWebSocket() {
+  const socket = new WebSocket(`ws://127.0.0.1:${appPort}/api/engine`);
+  const frames = [];
+  let failure;
+  socket.on('error', error => { failure = error; });
+  socket.on('message', raw => frames.push(JSON.parse(String(raw))));
+  const waitFor = type => waitUntil(() => {
+    if (failure) throw failure;
+    return frames.some(frame => frame.type === type);
+  }, 15_000, `resource check ${type}`);
+  try {
+    await waitFor('ready');
+    socket.send(JSON.stringify({ type: 'setoption', name: 'Hash', value: 8 }));
+    await waitFor('error');
+    assert.equal(frames.find(frame => frame.type === 'error').code, 'INVALID_OPTION');
+    frames.length = 0;
+    socket.send(JSON.stringify({ type: 'newgame' }));
+    await waitFor('ready');
+    socket.send(JSON.stringify({ type: 'releaseSession' }));
+    await waitFor('released');
+  } finally {
+    socket.close();
+  }
+}
+
 async function run() {
   if (!existingPort) {
     const server = startProcess(process.execPath, ['dist/server.js'], {
@@ -527,6 +552,8 @@ async function run() {
   await waitUntil(async () => {
     try { return (await fetch(appUrl)).ok; } catch { return false; }
   }, 20_000, 'application server');
+
+  await checkManagedHashOverWebSocket();
 
   startProcess(chromeBinary, [
     '--headless=new', '--no-sandbox', '--disable-gpu',

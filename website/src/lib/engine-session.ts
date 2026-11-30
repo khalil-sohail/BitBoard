@@ -1,3 +1,4 @@
+import { engineResourcePolicy } from './engine-resources';
 import { spawn, ChildProcess, SpawnOptions } from 'child_process';
 import { RawData, WebSocket } from 'ws';
 import { Chess } from 'chess.js';
@@ -154,7 +155,9 @@ interface EngineSession {
   lastAppliedOpponentFen: string | null;
   lineBuffer: string;
   watchdog: ActiveSearchWatchdog | null;
-  suppressExitError: boolean;
+  ready: boolean;
+  startupTimer: NodeJS.Timeout;
+  replaceAfterClose?: () => void;
 }
 
 interface QueuedClient {
@@ -164,8 +167,8 @@ interface QueuedClient {
   removeCloseListener: () => void;
 }
 
-interface EnginePoolOptions {
-  maxConcurrent?: number;
+type EnginePoolOptions = {
+  startupTimeoutMs?: number;
   enginePath?: string;
   bookPath?: string;
   idleTimeoutMs?: number;
@@ -174,21 +177,26 @@ interface EnginePoolOptions {
   stopAckTimeoutMs?: number;
   depthSearchWatchdogMs?: number;
   spawnEngineProcess?: (enginePath: string, args: string[], options?: SpawnOptions) => ChildProcess;
-}
+} & (
+  | { resources: ReturnType<typeof engineResourcePolicy>; maxConcurrent?: never }
+  | { resources?: undefined; maxConcurrent?: number }
+);
 
-const DEFAULT_MAX_CONCURRENT = 10;
+const STARTUP_TIMEOUT_MS = 15_000;
 const IDLE_TIMEOUT_MS = 2 * 60_000;
 const SESSION_MAX_MS = 2 * 60 * 60_000;
-const HASH_SIZE_MB = 32;
 const SEARCH_WATCHDOG_TOLERANCE_MS = 5_000;
 const STOP_ACK_TIMEOUT_MS = 2_000;
 const DEPTH_SEARCH_WATCHDOG_MS = 60_000;
 
 export class EnginePoolManager {
-  private children = new Set<ChildProcess>();
+  // One unresolved close promise per reservation, including retiring processes.
+  private reservations = new Set<Promise<void>>();
+  private closing = false;
   private active = new Map<string, EngineSession>();
   private waitQueue: QueuedClient[] = [];
-  private maxConcurrent: number;
+  private readonly resources: ReturnType<typeof engineResourcePolicy>;
+  private readonly startupTimeoutMs: number;
   private enginePathOverride?: string;
   private bookPath?: string;
   private idleTimeoutMs: number;
@@ -200,7 +208,10 @@ export class EnginePoolManager {
   private sessionGenerations = new Map<string, number>();
 
   public constructor(options: EnginePoolOptions = {}) {
-    this.maxConcurrent = options.maxConcurrent ?? DEFAULT_MAX_CONCURRENT;
+    this.resources = options.resources ?? engineResourcePolicy({
+      BITBOARD_ENGINE_COUNT: options.maxConcurrent?.toString(),
+    });
+    this.startupTimeoutMs = options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS;
     this.enginePathOverride = options.enginePath;
     this.bookPath = options.bookPath;
     this.idleTimeoutMs = options.idleTimeoutMs ?? IDLE_TIMEOUT_MS;
@@ -218,7 +229,8 @@ export class EnginePoolManager {
       return;
     }
 
-    if (this.active.size < this.maxConcurrent) {
+    if (this.closing) { ws.close(); return; }
+    if (this.canAdmit()) {
       this.spawnEngine(ws, id);
     } else {
       if (this.waitQueue.length >= 20) {
@@ -231,11 +243,7 @@ export class EnginePoolManager {
   }
 
   public async shutdown() {
-    // Include children already retiring after disconnection or recovery.
-    const exits = Array.from(this.children, child => new Promise<void>(resolve => {
-      if (!child.pid || child.exitCode !== null || child.signalCode) { resolve(); return; }
-      child.once('close', () => resolve());
-    }));
+    this.closing = true;
     // Remove waiters first so releasing an active slot cannot start a new child.
     for (const entry of this.waitQueue.splice(0)) {
       entry.removeCloseListener();
@@ -245,14 +253,21 @@ export class EnginePoolManager {
       if (session.awaitingMoveApplication) clearTimeout(session.awaitingMoveApplication.timer);
       this.terminateSession(session.id, 'shutdown');
     }
-    await Promise.all(exits);
+    await Promise.all(this.reservations);
   }
 
   public getDebugState() {
     return {
+      reservedMiB: this.reservations.size * this.resources.perEngineMiB,
       activeIds: Array.from(this.active.keys()),
       queuedIds: this.waitQueue.map(item => item.id),
     };
+  }
+
+  private canAdmit() {
+    const nextCount = this.reservations.size + 1;
+    return !this.closing && nextCount <= this.resources.maxEngines &&
+      nextCount * this.resources.perEngineMiB <= this.resources.poolMiB;
   }
 
   private enqueueClient(ws: WebSocket, id: string) {
@@ -350,27 +365,30 @@ export class EnginePoolManager {
     requestedOwnBook = true,
     lastAppliedOpponentFen: string | null = null,
   ) {
-    if (!this.isSocketOpen(ws)) {
-      return;
-    }
+    if (!this.isSocketOpen(ws) || !this.canAdmit()) return;
 
     const enginePath = this.resolveEnginePath();
-
     if (!fs.existsSync(enginePath)) {
-      this.sendIfOpen(ws, JSON.stringify({ type: 'error', message: `Engine binary not found at ${enginePath}` }));
-      console.error(`Engine binary not found at ${enginePath}`);
-      this.terminateSession(id, 'error');
+      this.sendIfOpen(ws, JSON.stringify({ type: 'error', message: 'Engine binary unavailable' }));
+      ws.close();
       return;
     }
 
-    const args = ['--mode=gui'];
+    const args = ['--mode=gui', `--managed-hash-mib=${this.resources.hashMiB}`];
     if (this.bookPath) args.push(`--book=${this.bookPath}`);
-    const engineProcess = this.spawnEngineProcess(enginePath, args, {
-      cwd: path.dirname(enginePath),
-    });
-
-    this.children.add(engineProcess);
-    engineProcess.once('close', () => this.children.delete(engineProcess));
+    let resolveClose!: () => void;
+    const closed = new Promise<void>(resolve => { resolveClose = resolve; });
+    this.reservations.add(closed);
+    let engineProcess: ChildProcess;
+    try {
+      engineProcess = this.spawnEngineProcess(enginePath, args, { cwd: path.dirname(enginePath) });
+    } catch {
+      this.reservations.delete(closed);
+      resolveClose();
+      this.sendIfOpen(ws, JSON.stringify({ type: 'error', message: 'Failed to start engine' }));
+      ws.close();
+      return;
+    }
 
     const sessionGeneration = (this.sessionGenerations.get(id) ?? 0) + 1;
     this.sessionGenerations.set(id, sessionGeneration);
@@ -398,17 +416,37 @@ export class EnginePoolManager {
       lastAppliedOpponentFen,
       lineBuffer: '',
       watchdog: null,
-      suppressExitError: false,
+      ready: false,
+      startupTimer: setTimeout(() => fail('Engine initialization timed out'), this.startupTimeoutMs),
     };
 
     this.active.set(id, session);
 
+    const fail = (message: string) => {
+      if (this.active.get(id) !== session) return;
+      this.sendIfOpen(ws, JSON.stringify({ type: 'error', message }));
+      this.terminateSession(id, 'error');
+      if (!session.ready && this.isSocketOpen(ws)) ws.close();
+    };
+    engineProcess.once('close', () => {
+      fail('Engine closed unexpectedly');
+      this.reservations.delete(closed);
+      resolveClose();
+      if (!this.closing) {
+        session.replaceAfterClose?.();
+        this.dequeueNext();
+      }
+    });
+    engineProcess.on('error', () => fail('Engine process error'));
+    engineProcess.once('exit', () => fail('Engine exited unexpectedly'));
+    engineProcess.stdin?.on('error', () => fail('Engine input closed'));
+    engineProcess.stderr?.on('data', () => {});
+
     if (engineProcess.stdin && engineProcess.stdout) {
-      engineProcess.stderr?.on('data', () => {});
-      writeUciCommand(engineProcess.stdin, 'uci');
-
-      let isReady = false;
-
+      const hash = this.resources.hashMiB;
+      const expectedOption = `option name Hash type spin default ${hash} min ${hash} max ${hash}`;
+      let fixedHashConfirmed = false;
+      let awaitingReady = false;
       engineProcess.stdout.on('data', (data) => {
         session.lineBuffer += data.toString();
         const lines = session.lineBuffer.split('\n');
@@ -424,17 +462,23 @@ export class EnginePoolManager {
           if (this.active.get(id) !== session) continue;
           this.updateActivity(id);
 
-          if (!isReady) {
+          if (!session.ready) {
             // ── Initialisation handshake ─────────────────────────────────
+            if (trimmed === expectedOption) fixedHashConfirmed = true;
             if (trimmed === 'uciok') {
-              writeUciCommand(engineProcess.stdin, buildSetOptionCommand('Hash', HASH_SIZE_MB));
+              if (!fixedHashConfirmed) {
+                fail('Engine did not confirm its managed Hash budget');
+                return;
+              }
+              awaitingReady = true;
               writeUciCommand(engineProcess.stdin, buildSetOptionCommand('OwnBook', requestedOwnBook));
               writeUciCommand(engineProcess.stdin, buildSetOptionCommand('BookDepth', 30));
               writeUciCommand(engineProcess.stdin, buildSetOptionCommand('MultiPV', ANALYSIS_MULTIPV));
               writeUciCommand(engineProcess.stdin, buildSetOptionCommand('BookSelection', 'weighted'));
               writeUciCommand(engineProcess.stdin, 'isready');
-            } else if (trimmed === 'readyok') {
-              isReady = true;
+            } else if (trimmed === 'readyok' && awaitingReady) {
+              clearTimeout(session.startupTimer);
+              session.ready = true;
               if (recoverySearch) {
                 this.startSearch(session, recoverySearch);
               } else {
@@ -454,23 +498,9 @@ export class EnginePoolManager {
         }
       });
 
-      engineProcess.on('error', (err) => {
-        if (this.active.get(id) !== session) return;
-        console.error(`Engine error (Session ${id}):`, err);
-        this.sendIfOpen(ws, JSON.stringify({ type: 'error', message: 'Engine process error' }));
-        this.terminateSession(id, 'error');
-      });
-
-      engineProcess.on('exit', (code) => {
-        console.log(`Engine exited (Session ${id}) with code ${code}`);
-        if (this.active.get(id) === session && !session.suppressExitError) {
-          this.sendIfOpen(ws, JSON.stringify({ type: 'error', message: 'Engine crashed unexpectedly' }));
-          this.terminateSession(id, 'error');
-        }
-      });
+      writeUciCommand(engineProcess.stdin, 'uci');
     } else {
-      this.sendIfOpen(ws, JSON.stringify({ type: 'error', message: 'Failed to start engine' }));
-      this.terminateSession(id, 'error');
+      fail('Failed to start engine');
     }
 
     if (attachSocketHandlers) {
@@ -726,6 +756,11 @@ export class EnginePoolManager {
     const session = this.active.get(id);
     if (!session || !session.process.stdin) return;
 
+    if (!session.ready && data.type !== 'releaseSession') {
+      this.sendIfOpen(session.ws, JSON.stringify({ type: 'error', code: 'ENGINE_NOT_READY',
+        ...('requestId' in data ? { requestId: data.requestId } : {}), message: 'Engine is initializing' }));
+      return;
+    }
     this.updateActivity(id);
 
     // ── move (time-controlled game) ────────────────────────────────────────
@@ -1357,39 +1392,12 @@ export class EnginePoolManager {
     recoverySearch?: Extract<PendingOperation, { type: 'search' }>,
   ) {
     const { id, ws } = session;
-    this.clearWatchdog(session);
-    clearTimeout(session.idleTimer);
-    clearTimeout(session.sessionTimer);
-    session.suppressExitError = true;
-    session.activeSearch = null;
-    session.pendingOperation = null;
-    session.pendingBookResult = null;
-    if (session.awaitingMoveApplication) {
-      clearTimeout(session.awaitingMoveApplication.timer);
-      session.awaitingMoveApplication = null;
-    }
-    session.ponderState = { status: 'idle' };
-    this.active.delete(id);
-
-    if (session.process.stdin) {
-      try {
-        writeUciCommand(session.process.stdin, 'quit');
-      } catch {
-        // Process may already be wedged or closed; kill below is authoritative.
+    session.replaceAfterClose = () => {
+      if (this.isSocketOpen(ws)) {
+        this.spawnEngine(ws, id, false, recoverySearch, session.requestedOwnBook, session.lastAppliedOpponentFen);
       }
-    }
-    session.process.kill('SIGTERM');
-    setTimeout(() => {
-      if (session.process.exitCode === null && session.process.signalCode === null) {
-        session.process.kill('SIGKILL');
-      }
-    }, 1000);
-
-    if (this.isSocketOpen(ws)) {
-      this.spawnEngine(ws, id, false, recoverySearch, session.requestedOwnBook, session.lastAppliedOpponentFen);
-    } else {
-      this.dequeueNext();
-    }
+    };
+    this.terminateSession(id, 'replacement');
   }
 
   // ── Session lifecycle ──────────────────────────────────────────────────────
@@ -1431,8 +1439,10 @@ export class EnginePoolManager {
 
     console.log(`Terminating session ${id} (Reason: ${reason})`);
 
+    clearTimeout(session.startupTimer);
     clearTimeout(session.idleTimer);
     clearTimeout(session.sessionTimer);
+    if (session.awaitingMoveApplication) clearTimeout(session.awaitingMoveApplication.timer);
     this.clearWatchdog(session);
 
     this.active.delete(id);
@@ -1448,24 +1458,21 @@ export class EnginePoolManager {
       }
     }
 
-    if (reason !== 'shutdown' && session.process.stdin?.writable) {
-      writeUciCommand(session.process.stdin, 'quit');
+    if (session.process.exitCode === null && session.process.signalCode === null) {
+      const forceKill = setTimeout(() => {
+        if (session.process.exitCode === null && session.process.signalCode === null) session.process.kill('SIGKILL');
+      }, 3000);
+      forceKill.unref();
+      session.process.once('close', () => clearTimeout(forceKill));
+      session.process.kill('SIGTERM');
     }
-
-    session.process.kill('SIGTERM');
-    setTimeout(() => {
-      if (session.process.exitCode === null && session.process.signalCode === null) {
-        session.process.kill('SIGKILL');
-      }
-    }, 3000);
-
-    this.dequeueNext();
+    // The close listener admits the next owner after the OS has reaped this child.
   }
 
   private dequeueNext() {
     let queueChanged = false;
 
-    while (this.waitQueue.length > 0 && this.active.size < this.maxConcurrent) {
+    while (this.waitQueue.length > 0 && this.canAdmit()) {
       const next = this.waitQueue.shift();
       if (next) {
         queueChanged = true;

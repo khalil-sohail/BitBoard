@@ -120,7 +120,7 @@ class RecordingEngineProcess extends EventEmitter {
     }
 
     this.signalCode = typeof signal === 'string' ? signal : 'SIGTERM';
-    setImmediate(() => this.emit('exit', null, this.signalCode));
+    setImmediate(() => { this.emit('exit', null, this.signalCode); this.emit('close', null, this.signalCode); });
     return true;
   }
 
@@ -137,7 +137,7 @@ class RecordingEngineProcess extends EventEmitter {
 
     if (line === 'uci') {
       this.stdout.write('info string tuning profile=test-profile hash=sha256:0000000000000000000000000000000000000000000000000000000000000000 schema=1 model=test-model\n');
-      this.stdout.write('uciok\n');
+      this.stdout.write('option name Hash type spin default 32 min 32 max 32\nuciok\n');
       return;
     }
 
@@ -164,7 +164,7 @@ class RecordingEngineProcess extends EventEmitter {
 
     if (line === 'quit') {
       this.exitCode = 0;
-      setImmediate(() => this.emit('exit', 0, null));
+      setImmediate(() => { this.emit('exit', 0, null); this.emit('close', 0, null); });
     }
   }
 }
@@ -203,7 +203,7 @@ class ManualEngineProcess extends EventEmitter {
     }
 
     this.signalCode = typeof signal === 'string' ? signal : 'SIGTERM';
-    setImmediate(() => this.emit('exit', null, this.signalCode));
+    setImmediate(() => { this.emit('exit', null, this.signalCode); this.emit('close', null, this.signalCode); });
     return true;
   }
 
@@ -220,7 +220,7 @@ class ManualEngineProcess extends EventEmitter {
 
     if (line === 'uci') {
       this.stdout.write('info string tuning profile=test-profile hash=sha256:0000000000000000000000000000000000000000000000000000000000000000 schema=1 model=test-model\n');
-      this.stdout.write('uciok\n');
+      this.stdout.write('option name Hash type spin default 32 min 32 max 32\nuciok\n');
       return;
     }
 
@@ -231,7 +231,7 @@ class ManualEngineProcess extends EventEmitter {
 
     if (line === 'quit') {
       this.exitCode = 0;
-      setImmediate(() => this.emit('exit', 0, null));
+      setImmediate(() => { this.emit('exit', 0, null); this.emit('close', 0, null); });
     }
   }
 }
@@ -289,7 +289,8 @@ async function createManualSession(): Promise<{ pool: EnginePoolManager; engine:
   return { pool, engine, socket };
 }
 
-async function createManualSessionFactory(options: Partial<ConstructorParameters<typeof EnginePoolManager>[0]> = {}): Promise<{
+async function createManualSessionFactory(options: Pick<NonNullable<ConstructorParameters<typeof EnginePoolManager>[0]>,
+  'stopAckTimeoutMs' | 'depthSearchWatchdogMs' | 'searchWatchdogToleranceMs'> = {}): Promise<{
   pool: EnginePoolManager;
   engines: ManualEngineProcess[];
   socket: MockSocket;
@@ -467,7 +468,7 @@ function testDifficultyAndPurposeValidation(): void {
 
 function testOptionValidation(): void {
   assertValid({ type: 'setoption', name: 'OwnBook', value: true });
-  assertValid({ type: 'setoption', name: 'Hash', value: 32 });
+  assertInvalid({ type: 'setoption', name: 'Hash', value: 32 }, 'INVALID_OPTION');
   assertInvalid({ type: 'setoption', name: 'Threads', value: 4 }, 'INVALID_OPTION');
   assertInvalid({ type: 'setoption', name: 'Hash', value: 0 }, 'INVALID_OPTION');
   assertInvalid({ type: 'setoption', name: 'OwnBook', value: 'true\n' }, 'INVALID_OPTION');
@@ -521,6 +522,11 @@ async function testInvalidInputDoesNotWriteToEngine(): Promise<void> {
   await waitForMessage(socket, 'ready');
   assert.equal(spawnOptions[0].cwd, path.dirname(process.execPath));
   engine.writes.length = 0;
+
+  socket.emitRawMessage(JSON.stringify({ type: 'setoption', name: 'Hash', value: 8 }));
+  assert.equal(socket.sent.at(-1)?.code, 'INVALID_OPTION');
+  assert.deepEqual(engine.writes, []);
+  socket.sent.length = 0;
 
   socket.emitRawMessage('{bad');
   await waitForMessage(socket, 'error');

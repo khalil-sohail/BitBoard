@@ -2,8 +2,12 @@
 #include "tuning/active_tuning_values.hpp"
 #include <algorithm>
 #include <cmath>
+#include <bit>
+#include <charconv>
 
 namespace {
+
+SearchInternal::Table table;
 
 constexpr const auto& SEARCH_TUNING = Tuning::Generated::VALUES.search;
 constexpr const auto& TIME_TUNING = Tuning::Generated::VALUES.time;
@@ -12,7 +16,6 @@ constexpr const auto& TIME_TUNING = Tuning::Generated::VALUES.time;
 
 namespace SearchInternal {
 
-std::vector<SearchTypes::TTEntry> g_TT(SearchConstants::TT_SIZE);
 std::array<std::array<Move, 2>, SearchConstants::MAX_PLY> g_killerMoves{};
 std::array<std::array<std::array<int, 64>, 64>, 2> g_historyTable{};
 std::array<std::array<Move, 64>, 64> g_countermoveTable{};
@@ -37,30 +40,44 @@ void initLMR() {
     }
 }
 
-void clearTT() {
-    g_TT.assign(SearchConstants::TT_SIZE, SearchTypes::TTEntry{});
+std::span<SearchTypes::TTEntry> transpositionTable() {
+    // Direct search-library users inherit the historical standalone capacity.
+    if (table.empty() && !resizeTT(DEFAULT_HASH_MIB)) throw std::bad_alloc();
+    return table;
 }
 
-void resizeTT(size_t mb) {
-    // Clamp to 1MB - 32GB
-    mb = std::max(size_t{1}, std::min(size_t{32768}, mb));
-    
-    size_t targetBytes = mb * 1024 * 1024;
-    size_t targetEntries = targetBytes / sizeof(SearchTypes::TTEntry);
-    
-    // Find nearest power of two <= targetEntries
-    size_t entries = 1;
-    while ((entries << 1) <= targetEntries) {
-        entries <<= 1;
+void clearTT() {
+    std::fill(table.begin(), table.end(), SearchTypes::TTEntry{});
+}
+
+size_t tableEntries(size_t mib) {
+    if (mib == 0 || mib > MAX_HASH_MIB) return 0;
+    const size_t count = std::bit_floor(mib * MIB / sizeof(SearchTypes::TTEntry));
+    return count <= table.max_size() ? count : 0;
+}
+
+std::optional<size_t> parseHashMiB(std::string_view text) {
+    size_t mib = 0;
+    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), mib);
+    if (error != std::errc{} || end != text.data() + text.size() || !tableEntries(mib)) return std::nullopt;
+    return mib;
+}
+
+bool resizeTT(size_t mib, TableFactory allocate) {
+    const size_t count = tableEntries(mib);
+    if (!count) return false;
+    if (count == table.size()) {
+        clearTT();
+        return true;
     }
-    
-    // Safely free old memory
-    std::vector<SearchTypes::TTEntry>().swap(g_TT);
-    
-    SearchConstants::TT_SIZE = entries;
-    SearchConstants::TT_SIZE_MASK = entries - 1;
-    
-    g_TT.assign(SearchConstants::TT_SIZE, SearchTypes::TTEntry{});
+    try {
+        auto replacement = allocate(count);
+        if (replacement.size() != count) return false;
+        table.swap(replacement);
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+    return true;
 }
 
 void clearKillers() {
