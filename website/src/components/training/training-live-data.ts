@@ -2,15 +2,14 @@ import type { Move } from 'chess.js';
 import type { EngineInfo } from '../../types/engine';
 import type { GradedMove } from '../../types/grades';
 import type { MoveHistoryEntry, PrincipalVariationView } from '../live-data/live-data.types';
-import { storedMoveNotation } from '../live-data/move-notation';
+import { historyEntry } from '../live-data/history-model';
 
 export function buildTrainingHistoryEntries(moves: readonly Move[], grades: readonly GradedMove[]): MoveHistoryEntry[] {
   const gradeMap = new Map(grades.filter(Boolean).map(grade => [grade.moveIndex, grade]));
   return moves.map((move, index) => {
     const grade = gradeMap.get(index);
     return {
-      ply: index + 1,
-      notation: storedMoveNotation(move),
+      ...historyEntry(move, index),
       markers: grade ? [
         { text: grade.grade, accessibleLabel: `grade ${grade.grade}`, tone: gradeTone(grade.grade) },
         ...(grade.hintLevelUsed ? [{ text: `Hint ${grade.hintLevelUsed}`, accessibleLabel: `hint level ${grade.hintLevelUsed} used`, tone: 'hint' as const }] : []),

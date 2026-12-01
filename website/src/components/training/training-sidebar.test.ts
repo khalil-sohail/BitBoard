@@ -73,7 +73,7 @@ assert.match(controller, /resultRequestId = startResolvedAnalysis\(fen, 'trainin
 assert.match(controller, /bestMoveResult\.requestId !== pendingReview\.resultRequestId/);
 assert.match(controller, /moveResult\?\.purpose !== 'opponent'/);
 assert.match(controller, /createOpponentMoveApplicationReceipt\(moveResult, gameMode\)/);
-assert.match(controller, /startAnalysis\(rootFen, \[\], undefined/);
+assert.match(controller, /startAnalysis\(rootFen, position, undefined/);
 assert.match(controller, /setLatestTrainingReviewInfo\(null\)[\s\S]*setGameMode\(newMode\)/);
 
 console.log('Training sidebar tests passed');

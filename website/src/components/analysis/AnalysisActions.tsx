@@ -6,7 +6,7 @@ export function AnalysisActions({ state, onSetup, onStop, onResume, onReset, onF
   const stopped = state === 'stopped';
   const error = state === 'error' || state === 'reconnecting';
   return <ContextualActions actions={[
-    { id: 'primary', label: error ? 'Choose another position' : stopped ? 'Resume analysis' : 'Stop analysis', variant: 'primary', onAction: error ? onSetup : stopped ? onResume : onStop },
+    ...(state !== 'terminal' ? [{ id: 'primary', label: error ? 'Choose another position' : stopped ? 'Resume analysis' : 'Stop analysis', variant: 'primary' as const, onAction: error ? onSetup : stopped ? onResume : onStop }] : []),
     ...(!error ? [{ id: 'position', label: 'Change position', onAction: onSetup }] : []),
     { id: 'flip', label: 'Flip board', onAction: onFlip }, { id: 'reset', label: 'Reset to start', onAction: onReset },
   ]} />;

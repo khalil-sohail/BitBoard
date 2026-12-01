@@ -9,8 +9,8 @@ import { SetupSection } from './SetupSection';
 import { SessionSetupDialog } from './SessionSetupDialog';
 
 export function TrainingSetupForm({ session }: { session: SessionController }) {
-  const { setup, board } = session;
-  const [playerColor, setPlayerColor] = useState<PlayerColor | 'random'>(board.orientation);
+  const { setup } = session;
+  const [playerColor, setPlayerColor] = useState<PlayerColor | 'random'>(setup.playerColor);
   const [difficulty, setDifficulty] = useState(setup.difficulty);
   const [reviewDepth, setReviewDepth] = useState(setup.maxDepth);
   const [ownBook, setOwnBook] = useState(setup.ownBook);

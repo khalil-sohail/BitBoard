@@ -36,7 +36,12 @@ export function useMoveReview() {
     setEvalGraphData([]);
   }, []);
 
+  const truncateReviews = useCallback((ply: number) => {
+    setGradeMap(prev => new Map([...prev].filter(([index]) => index < ply)));
+    setEvalGraphData(prev => prev.filter(point => point.ply <= ply));
+  }, []);
+
   const grades: GradedMove[] = Array.from(gradeMap.values());
 
-  return { grades, evalGraphData, recordPositionEval, setMoveGrade, resetGrades };
+  return { grades, evalGraphData, recordPositionEval, setMoveGrade, resetGrades, truncateReviews };
 }

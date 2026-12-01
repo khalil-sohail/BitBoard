@@ -1,12 +1,14 @@
+import { exerciseGameState, terminalFixtureBook } from './game-state.browser.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
 const WebSocket = require('ws');
+const { Chess } = require('chess.js');
 const existingPort = process.env.BITBOARD_TEST_PORT;
 const appPort = existingPort ? Number(existingPort) : 31_000 + (process.pid % 1_000);
 assert.ok(Number.isInteger(appPort) && appPort > 0 && appPort < 65536);
@@ -514,11 +516,14 @@ async function verifyAnalysisResponsiveLayout(cdp, expectedState) {
 async function assertCurrentAnalysisSnapshot(cdp) {
   const latestRequest = messages(cdp, 'sent', 'analyze').filter(frame => frame.message.purpose === 'analysis').at(-1)?.message;
   assert.ok(latestRequest, 'No Analysis request was sent');
+  const root = new Chess(latestRequest.fen);
+  for (const move of latestRequest.moves) root.move(move);
+  const expectedFen = root.fen();
   try {
     await waitUntil(() => evaluate(cdp, `(() => {
       const sidebar = document.querySelector('[data-analysis-state]');
       return sidebar?.getAttribute('data-analysis-request-id') === ${JSON.stringify(String(latestRequest.requestId))}
-        && sidebar?.getAttribute('data-analysis-snapshot-fen') === ${JSON.stringify(latestRequest.fen)};
+        && sidebar?.getAttribute('data-analysis-snapshot-fen') === ${JSON.stringify(expectedFen)};
     })()`), 20_000, `current Analysis snapshot ${latestRequest.requestId}`);
   } catch (error) {
     const displayed = await evaluate(cdp, `(() => {
@@ -534,8 +539,8 @@ async function assertCurrentAnalysisSnapshot(cdp) {
     if (!(sidebar instanceof HTMLElement)) return null;
     return { requestId: Number(sidebar.dataset.analysisRequestId), fen: sidebar.dataset.analysisSnapshotFen };
   })()`);
-  checkObservation('staleAnalysisDisplayCount', displayed?.requestId !== latestRequest.requestId || displayed?.fen !== latestRequest.fen, 'Analysis displayed another position');
-  assert.deepEqual(displayed, { requestId: latestRequest.requestId, fen: latestRequest.fen });
+  checkObservation('staleAnalysisDisplayCount', displayed?.requestId !== latestRequest.requestId || displayed?.fen !== expectedFen, 'Analysis displayed another position');
+  assert.deepEqual(displayed, { requestId: latestRequest.requestId, fen: expectedFen });
 }
 
 const parsedFrames = (cdp, direction) => cdp.frames
@@ -583,9 +588,14 @@ async function checkManagedHashOverWebSocket() {
 
 async function run() {
   if (!existingPort) {
+    const fixtureEnvironment = {};
+    if (process.argv.includes('--book-fixture')) {
+      fixtureEnvironment.BOOK_PATH = join(profileDir, 'terminal-book.bin');
+      writeFileSync(fixtureEnvironment.BOOK_PATH, terminalFixtureBook());
+    }
     const server = startProcess(process.execPath, ['dist/server.js'], {
       cwd: process.cwd(),
-      env: { ...process.env, NODE_ENV: 'production', PORT: String(appPort), BITBOARD_HOST: '127.0.0.1', ENGINE_PATH: engineBinary },
+      env: { ...process.env, NODE_ENV: 'production', PORT: String(appPort), BITBOARD_HOST: '127.0.0.1', ENGINE_PATH: engineBinary, ...fixtureEnvironment },
     });
     let listening = false;
     server.stdout.on('data', chunk => { if (String(chunk).includes('Bitboard production listening')) listening = true; });
@@ -620,6 +630,12 @@ async function run() {
   await cdp.send('Page.navigate', { url: appUrl });
   await waitUntil(() => messages(cdp, 'received', 'ready').length > 0, 30_000, 'hydrated page and ready engine');
   await waitUntil(() => evaluate(cdp, `document.body?.innerText.includes('Fair Play') ?? false`), 10_000, 'application page');
+  const testGameState = () => exerciseGameState(cdp, { evaluate, clickButton, move, setRange, setTextArea, waitUntil, messages, fairClockState, clockSeconds }, process.argv.includes('--book-fixture'));
+  if (process.argv.includes('--game-state-only') || process.argv.includes('--book-fixture')) {
+    await testGameState();
+    await cdp.send('Page.close');
+    return;
+  }
   const accessiblePiece = await evaluate(cdp, `(() => {
     const piece = document.querySelector('[data-piece]');
     const control = piece?.closest('[role="button"]');
@@ -803,6 +819,7 @@ async function run() {
   assert.equal(await evaluate(cdp, `document.body.innerText.includes('wins on Time')`), true, 'Timeout result was not presented');
 
   assert.equal(counters.staleApplicationAckCount, 0);
+  await testGameState();
   await cdp.send('Page.close');
   console.log(JSON.stringify({
     status: 'passed',

@@ -4,6 +4,7 @@ import type { NormalizedEvaluation } from '../../lib/engine-evaluation';
 import { formatEvaluation } from '../live-data/evaluation-format';
 
 export type AnalysisSidebarState =
+  | 'terminal'
   | 'idle'
   | 'loading-position'
   | 'starting-analysis'
@@ -24,6 +25,7 @@ export function deriveAnalysisPresentation(input: {
   lifecycle: 'idle' | 'active' | 'completed';
   connectionStatus: ConnectionStatus;
   paused: boolean;
+  terminal?: string | null;
   snapshot: AnalysisSnapshot | null;
 }): AnalysisPresentation {
   if (input.lifecycle === 'idle') {
@@ -37,6 +39,9 @@ export function deriveAnalysisPresentation(input: {
   }
   if (input.connectionStatus === 'connecting' || input.connectionStatus === 'queued') {
     return { state: 'loading-position', label: input.connectionStatus === 'queued' ? 'Waiting for an engine session…' : 'Connecting…', detail: 'The position is loaded; analysis will start when the engine is ready.', tone: 'working' };
+  }
+  if (input.terminal) {
+    return { state: 'terminal', label: input.terminal, detail: 'Select an earlier position to analyze the game.', tone: 'normal' };
   }
   if (input.paused) {
     return { state: 'stopped', label: 'Analysis stopped', detail: input.snapshot ? 'Showing the last correlated snapshot.' : 'Resume to analyze this position.', tone: 'stopped' };

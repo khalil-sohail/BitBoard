@@ -80,7 +80,7 @@ function testArchitectureAndReliability(): void {
   assert.doesNotMatch(view, /<EnginePanel|<MoveHistory|<GameControls/);
   assert.doesNotMatch(sidebar, /useEngine\(|useChessGame\(|resultAck|acknowledgeApplied/);
   assert.match(controller, /startResolvedAnalysis\(analysisPositionFen, 'analysis'\)/);
-  assert.match(controller, /startAnalysis\(rootFen, \[\]/);
+  assert.match(controller, /startAnalysis\(rootFen, position/);
   assert.match(controller, /selectCurrentAnalysisSnapshot/);
   assert.match(controller, /dispatchAnalysisDisplay\(\{ type: 'CLEAR' \}\)/);
   assert.match(ownership, /if \(mode === 'analysis'\) return null/);

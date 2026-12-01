@@ -9,6 +9,7 @@ export function currentGameResult(
   turn: PlayerColor,
   timeoutColor: PlayerColor | null,
   resignedBy: PlayerColor | null,
+  boardIsTerminal: boolean,
 ): GameResult {
   if (timeoutColor !== null) {
     return { reason: 'timeout', winner: timeoutColor === 'w' ? 'black' : 'white' };
@@ -20,6 +21,6 @@ export function currentGameResult(
     return { reason: 'checkmate', winner: turn === 'w' ? 'black' : 'white' };
   }
   if (game.isStalemate()) return { reason: 'stalemate' };
-  if (game.isDraw()) return { reason: 'draw' };
+  if (boardIsTerminal) return { reason: 'draw' };
   return { reason: 'unknown' };
 }

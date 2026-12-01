@@ -50,6 +50,7 @@ type PonderState =
   | {
       status: 'pondering';
       parentRequestId: number;
+      initialFen: string;
       expectedPlayerMove: string;
       expectedMoves: string[];
       expectedPositionFen: string;
@@ -685,7 +686,7 @@ export class EnginePoolManager {
         : undefined;
       const move = validation.move;
       const ponderPlan = move && activeSearch.ponderAllowed && activeSearch.ponderContext
-        ? buildValidatedPonderPlan(activeSearch.position.normalizedFen, [], move, ponderMove, activeSearch.ponderContext)
+        ? buildValidatedPonderPlan(activeSearch.operation.startFen, activeSearch.operation.moves, move, ponderMove, activeSearch.ponderContext)
         : null;
       const bookResult = session.pendingBookResult;
 
@@ -753,17 +754,18 @@ export class EnginePoolManager {
       console.log(`[Engine ${id}] bestmove=${bestMove} ponder=${ponderPlan?.expectedPlayerMove ?? 'none'}`);
 
       if (ponderPlan && session.process.stdin) {
-        const expectedPositionFen = resolveExactPosition(session.startFen, ponderPlan.expectedMoves)?.fen();
+        const expectedPositionFen = resolveExactPosition(activeSearch.operation.startFen, ponderPlan.expectedMoves)?.fen();
         if (!expectedPositionFen) {
           session.ponderState = { status: 'idle' };
           return;
         }
         console.log(`[Ponder ${id}] Starting ponder on move: ${ponderPlan.expectedPlayerMove}`);
-        writeUciCommand(session.process.stdin, buildPositionCommand(session.startFen, ponderPlan.expectedMoves));
+        writeUciCommand(session.process.stdin, buildPositionCommand(activeSearch.operation.startFen, ponderPlan.expectedMoves));
         writeUciCommand(session.process.stdin, buildGoCommand(ponderPlan.searchContext, { ponder: true }));
         session.ponderState = {
           status: 'pondering',
           parentRequestId: activeSearch.requestId,
+          initialFen: activeSearch.operation.startFen,
           expectedPlayerMove: ponderPlan.expectedPlayerMove,
           expectedMoves: ponderPlan.expectedMoves,
           expectedPositionFen,
@@ -828,22 +830,15 @@ export class EnginePoolManager {
         // Correlate by the complete requested position. This works both for
         // authoritative current-FEN requests and base-FEN-plus-moves clients.
         const requestedPosition = resolveExactPosition(startFen, moves);
-        if (requestedPosition?.fen() === ps.expectedPositionFen) {
-          console.log(`[Ponder ${id}] HIT — request matched predicted position after ${ps.expectedPlayerMove}`);
+        const matchesHistory = moves.length === 0 || (startFen === ps.initialFen &&
+          moves.length === ps.expectedMoves.length && moves.every((move, index) => move === ps.expectedMoves[index]));
+        if (requestedPosition?.fen() === ps.expectedPositionFen && matchesHistory && !requestedPosition.isGameOver()) {
           const ponderPosition = requestedPosition;
-          if (!ponderPosition) {
-            this.stopPonderAndGo(session, 'miss', {
-              type: 'search', requestId: data.requestId, searchMode: 'tc', purpose: 'opponent',
-              startFen, moves, searchLimit, multiPv: targetMultiPv, openingSelection,
-              ponderAllowed, ponderContext,
-            });
-            return;
-          }
           session.searchGeneration += 1;
           session.positionSequence += 1;
           const operation: Extract<PendingOperation, { type: 'search' }> = {
             type: 'search', requestId: data.requestId, searchMode: 'tc', purpose: 'opponent',
-            startFen: ponderPosition.fen(), moves: [], searchLimit: ps.searchContext,
+            startFen: ps.initialFen, moves: ps.expectedMoves, searchLimit: ps.searchContext,
             multiPv: targetMultiPv, openingSelection, ponderAllowed, ponderContext,
           };
           const position = createPositionIdentity({
@@ -864,9 +859,10 @@ export class EnginePoolManager {
             startedAt: Date.now(),
             deadlineAt: deadlineAtForSearch(ponderPosition.fen(), [], ps.searchContext),
             position,
-            positionCommand: buildPositionCommand(ponderPosition.fen(), []),
+            positionCommand: buildPositionCommand(ps.initialFen, ps.expectedMoves),
             operation,
           };
+          session.startFen = position.normalizedFen;
           session.activeSearch = adoptedSearch;
           session.currentDepth = 0;
           session.pvs = [];
@@ -966,6 +962,10 @@ export class EnginePoolManager {
 
     // ── stop ──────────────────────────────────────────────────────────────
     if (data.type === 'stop') {
+      if (session.pendingOperation?.type === 'search' &&
+          (data.requestId === undefined || data.requestId === session.pendingOperation.requestId)) {
+        session.pendingOperation = null;
+      }
       this.invalidateActiveSearch(session, data.requestId);
       return;
     }
@@ -1187,11 +1187,11 @@ export class EnginePoolManager {
       }));
       return;
     }
-    const exactOperation = { ...operation, startFen: resolved.fen(), moves: [] };
-    if (exactOperation.purpose === 'opponent' && session.lastAppliedOpponentFen === exactOperation.startFen) {
+    const rootFen = resolved.fen();
+    if (operation.purpose === 'opponent' && session.lastAppliedOpponentFen === rootFen) {
       this.sendIfOpen(session.ws, JSON.stringify({
         type: 'error', code: 'DUPLICATE_POSITION_REQUEST', requestId: operation.requestId,
-        positionFen: exactOperation.startFen, failureReason: 'duplicate_position_request',
+        positionFen: rootFen, failureReason: 'duplicate_position_request',
         retryCount: 0, clockStopped: true,
         message: 'This exact opponent position already produced an applied move.',
       }));
@@ -1202,16 +1202,17 @@ export class EnginePoolManager {
         type: 'bestmove', requestId: operation.requestId, move: null,
         positionFen: resolved.fen(), expectedSide: resolved.turn(),
         resultValidated: true, moveApplied: false, clockStopped: true,
-        terminal: classifyTerminalPosition(resolved.fen(), []),
+        terminal: classifyTerminalPosition(operation.startFen, operation.moves),
       }));
       return;
     }
 
-    writeUciCommand(session.process.stdin, buildSetOptionCommand('MultiPV', exactOperation.multiPv));
-    this.applyBookOptions(session, exactOperation.purpose, exactOperation.openingSelection);
+    writeUciCommand(session.process.stdin, buildSetOptionCommand('MultiPV', operation.multiPv));
+    this.applyBookOptions(session, operation.purpose, operation.openingSelection);
     this.sendPositionAndGo(
       session,
-      exactOperation,
+      operation,
+      rootFen,
     );
   }
 
@@ -1255,10 +1256,11 @@ export class EnginePoolManager {
   private sendPositionAndGo(
     session: EngineSession,
     operation: Extract<PendingOperation, { type: 'search' }>,
+    rootFen: string,
   ) {
     if (!session.process.stdin) return;
 
-    const positionCommand = buildPositionCommand(operation.startFen, []);
+    const positionCommand = buildPositionCommand(operation.startFen, operation.moves);
     const goCommand = buildGoCommand(operation.searchLimit);
     const startedAt = Date.now();
     session.searchGeneration += 1;
@@ -1268,7 +1270,7 @@ export class EnginePoolManager {
       sessionId: session.id,
       sessionGeneration: session.sessionGeneration,
       positionSequence: session.positionSequence,
-      fen: operation.startFen,
+      fen: rootFen,
     });
     const activeSearch: ActiveSearch = {
       requestId: operation.requestId,
@@ -1281,7 +1283,7 @@ export class EnginePoolManager {
       searchLimit: operation.searchLimit,
       generatedGoCommand: goCommand,
       startedAt,
-      deadlineAt: deadlineAtForSearch(operation.startFen, [], operation.searchLimit),
+      deadlineAt: deadlineAtForSearch(rootFen, [], operation.searchLimit),
       position,
       positionCommand,
       operation,
@@ -1291,7 +1293,7 @@ export class EnginePoolManager {
     session.pvs = [];
     session.pendingBookResult = null;
     session.ponderState = { status: 'idle' };
-    session.startFen = operation.startFen;
+    session.startFen = rootFen;
     session.uciMoves = [];
     // The active identity is installed before `go`, so even an immediate book
     // result is correlated with this exact request.

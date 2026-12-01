@@ -18,7 +18,6 @@ export function EvalBar({ evaluation, orientation = 'w' }: { evaluation: Normali
     return 50 + (pawns / 5) * 50;
   })();
 
-  const displayHeight = orientation === 'w' ? fillHeight : 100 - fillHeight;
   const label = evaluation?.kind === 'mate'
     ? displayScore(evaluation).replace(/[+-]/, '')
     : Math.abs(evalScore / 100).toFixed(1);
@@ -28,7 +27,7 @@ export function EvalBar({ evaluation, orientation = 'w' }: { evaluation: Normali
       {/* Dynamic Fill (White portion) */}
       <div 
         className="relative flex w-full justify-center bg-gradient-to-b from-[#e8e8e8] to-[#d0d0d0] transition-[height] duration-300 ease-in-out motion-reduce:transition-none"
-        style={{ height: `${displayHeight}%` }}
+        style={{ height: `${fillHeight}%` }}
       >
         {/* Label for white winning: bar is >= 50% so White has the advantage */}
         {fillHeight >= 50 && (

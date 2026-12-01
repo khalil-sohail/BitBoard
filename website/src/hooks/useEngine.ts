@@ -94,12 +94,14 @@ export function useEngine() {
   }, []);
 
   const invalidateActiveRequest = useCallback(() => {
+    setEngineInfo(null);
     clearActiveRequestIdentity();
     setBestMoveResult(null);
     setTerminalCompletion(null);
   }, [clearActiveRequestIdentity]);
 
   const activateRequest = useCallback((requestId: EngineRequestId, rootFen: string, purpose: SearchPurpose, limit?: SearchLimit, mode?: GameMode) => {
+    clearActiveRequestIdentity();
     activeRequestIdRef.current = requestId;
     activeRootFenRef.current = rootFen;
     activePurposeRef.current = purpose;
@@ -110,7 +112,7 @@ export function useEngine() {
     setTerminalCompletion(null);
     setSearchStartedRequestId(null);
     setSearchRetryCount(null);
-  }, []);
+  }, [clearActiveRequestIdentity]);
 
   const connect = useCallback(() => {
     if (ws.current?.readyState === WebSocket.OPEN) return;
@@ -124,6 +126,7 @@ export function useEngine() {
     };
 
     socket.onmessage = (event) => {
+      if (ws.current !== socket) return;
       try {
         const data = JSON.parse(event.data);
 
@@ -142,6 +145,7 @@ export function useEngine() {
             break;
           case 'search-started':
             if (shouldAcceptSearchResponse({ activeRequestId: activeRequestIdRef.current }, data.requestId)) {
+              if (data.positionFen !== activeRootFenRef.current) return;
               activePositionKeyRef.current = data.positionKey ?? null;
               activeSessionGenerationRef.current = data.sessionGeneration ?? null;
               activeSessionIdRef.current = data.sessionId ?? null;
@@ -151,7 +155,7 @@ export function useEngine() {
             }
             break;
           case 'info':
-            if (!stateRef.current.isWaitingForNewGameReady &&
+            if (activePositionKeyRef.current && !stateRef.current.isWaitingForNewGameReady &&
                 shouldAcceptSearchResponse({ activeRequestId: activeRequestIdRef.current }, data.requestId)) {
               const infoIdentity = {
                 rootFen: activeRootFenRef.current ?? undefined,
@@ -178,10 +182,10 @@ export function useEngine() {
           case 'bestmove':
             if (!stateRef.current.isWaitingForNewGameReady &&
                 shouldAcceptSearchResponse({ activeRequestId: activeRequestIdRef.current }, data.requestId) &&
-                (data.terminal || (activePositionKeyRef.current === data.positionKey &&
+                (data.positionFen === activeRootFenRef.current && ((data.terminal && !activePositionKeyRef.current) || (activePositionKeyRef.current === data.positionKey &&
                 activeSessionGenerationRef.current === data.sessionGeneration &&
                 activeSessionIdRef.current === data.sessionId &&
-                activePositionFenRef.current === data.positionFen))) {
+                activePositionFenRef.current === data.positionFen)))) {
               const purpose = activePurposeRef.current ?? undefined;
               const rootFen = activeRootFenRef.current ?? undefined;
               const result: EngineBestMoveResult = {
@@ -272,6 +276,7 @@ export function useEngine() {
     };
 
     socket.onclose = () => {
+      if (ws.current !== socket) return;
       invalidateActiveRequest();
       setWaitingForSessionReady(false);
       setStatus((stateRef.current.status === 'session_expired' ? 'session_expired' : 'disconnected'));
@@ -298,6 +303,7 @@ export function useEngine() {
    */
   const sendMove = useCallback((
     fen: string,
+    position: { fen: string; moves: string[] },
     options: SendMoveOptions,
   ) => {
     if (ws.current?.readyState === WebSocket.OPEN && stateRef.current.status === 'idle') {
@@ -325,10 +331,7 @@ export function useEngine() {
         type: 'move',
         requestId,
         purpose: 'opponent',
-        fen,
-        // The FEN is the complete authoritative position. Replaying the game
-        // history on top of it was the Fair Play desynchronization bug.
-        moves: [],
+        ...position,
         wtime:      options.wtime      ?? 0,
         btime:      options.btime      ?? 0,
         winc:       options.winc       ?? 0,
@@ -391,14 +394,15 @@ export function useEngine() {
   const stopEngine = useCallback(() => {
     const requestId = activeRequestIdRef.current;
     invalidateActiveRequest();
+    if (stateRef.current.status === 'analyzing') setStatus('idle');
     if (ws.current?.readyState === WebSocket.OPEN) {
       ws.current.send(JSON.stringify(requestId === null ? { type: 'stop' } : { type: 'stop', requestId }));
     }
-  }, [invalidateActiveRequest]);
+  }, [invalidateActiveRequest, setStatus]);
 
   const startAnalysis = useCallback((
     fen: string,
-    moves: string[] = [],
+    position: { fen: string; moves: string[] },
     depth?: number,
     multiPv?: number,
     purpose: Exclude<SearchPurpose, 'opponent'> = 'analysis',
@@ -424,20 +428,13 @@ export function useEngine() {
           accepted: true,
         });
       }
-      ws.current.send(JSON.stringify({ type: 'analyze', requestId, purpose, fen, moves, depth: searchLimit ? undefined : depth, searchLimit, multiPv }));
+      ws.current.send(JSON.stringify({ type: 'analyze', requestId, purpose, ...position, depth: searchLimit ? undefined : depth, searchLimit, multiPv }));
       return requestId;
     }
     return null;
   }, [activateRequest, allocateRequestId, setStatus]);
 
-  const acknowledgeAppliedEngineMove = useCallback((params: {
-    receipt: OpponentMoveApplicationReceipt;
-    applied: boolean;
-    oldFen: string;
-    newFen?: string;
-    failureReason?: string;
-  }) => {
-    const { receipt, ...acknowledgment } = params;
+  const ownsOpponentReceipt = useCallback((receipt: OpponentMoveApplicationReceipt) => {
     const activeIdentity = {
       ownerMode: activeModeRef.current,
       purpose: activePurposeRef.current,
@@ -447,9 +444,19 @@ export function useEngine() {
       sessionGeneration: activeSessionGenerationRef.current,
       positionFen: activePositionFenRef.current,
     };
-    const identityMatches = matchesActiveOpponentResult(activeIdentity, receipt);
+    return ws.current?.readyState === WebSocket.OPEN && matchesActiveOpponentResult(activeIdentity, receipt);
+  }, []);
+
+  const acknowledgeAppliedEngineMove = useCallback((params: {
+    receipt: OpponentMoveApplicationReceipt;
+    applied: boolean;
+    oldFen: string;
+    newFen?: string;
+    failureReason?: string;
+  }) => {
+    const { receipt, ...acknowledgment } = params;
     const socket = ws.current;
-    if (!identityMatches || socket?.readyState !== WebSocket.OPEN) return false;
+    if (!socket || !ownsOpponentReceipt(receipt)) return false;
     socket.send(JSON.stringify({
       type: 'resultAck',
       requestId: receipt.requestId,
@@ -457,7 +464,7 @@ export function useEngine() {
       ...acknowledgment,
     }));
     return true;
-  }, []);
+  }, [ownsOpponentReceipt]);
 
   return {
     status,
@@ -478,6 +485,7 @@ export function useEngine() {
     stopEngine,
     startAnalysis,
     releaseSession,
+    ownsOpponentReceipt,
     acknowledgeAppliedEngineMove,
     invalidateActiveRequest,
   };

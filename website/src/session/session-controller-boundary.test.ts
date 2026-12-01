@@ -58,24 +58,23 @@ function testControllerOwnershipAndDomains(): void {
 
 function testProtocolCriticalLifetimeIsPreserved(): void {
   for (const ref of [
-    'ignoreStaleBestMoveRef',
     'appliedOwnBookRef',
     'lastClockSearchPositionRef',
     'appliedBestMoveRequestRef',
-    'analysisFenRef',
     'nextReviewIdRef',
     'pendingMoveReviewRef',
     'latestEngineInfoRef',
   ]) assert.match(controller, new RegExp(`const ${ref} = useRef`));
 
   for (const invariant of [
+    'ownsOpponentReceipt(applicationReceipt)',
     'searchStartedRequestId',
     'searchStartedPositionKey',
     'shouldAcceptEngineBestMove',
     'createOpponentMoveApplicationReceipt',
     'fen-mismatch',
     'side-to-move-mismatch',
-    'duplicate-request',
+    'appliedBestMoveRequestRef.current === moveResult.requestId',
     'acknowledgeAppliedEngineMove',
     'clockTransitionAfterLegalMove',
     'shouldStartPlayerClock',

@@ -10,6 +10,8 @@ export interface MoveHistoryMarker {
 
 export interface MoveHistoryEntry {
   ply: number;
+  color: 'w' | 'b';
+  moveNumber: number;
   notation: string;
   accessibleLabel?: string;
   markers?: readonly MoveHistoryMarker[];

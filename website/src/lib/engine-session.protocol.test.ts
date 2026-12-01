@@ -560,7 +560,7 @@ async function testInvalidInputDoesNotWriteToEngine(): Promise<void> {
     'setoption name MultiPV value 1',
     'setoption name OwnBook value true',
     'setoption name BookSelection value best',
-    'position fen rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1',
+    'position startpos moves e2e4',
     'go depth 8',
   ]);
 
@@ -979,7 +979,7 @@ async function testReviewAndAnalysisProfilesGenerateStableCommands(): Promise<vo
     'setoption name MultiPV value 3',
     'setoption name OwnBook value false',
     'setoption name BookSelection value best',
-    'position fen rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1',
+    'position startpos moves e2e4',
     'go depth 11',
   ]);
 
@@ -1186,7 +1186,7 @@ async function testPonderMissStopsSwallowsAndStartsFreshWithoutDuplication(): Pr
   await flushEvents();
 
   assert.equal(messagesOfType(socket, 'bestmove').length, 0);
-  assert.ok(engine.writes.includes('position fen rnbqkbnr/pppp1ppp/4p3/8/3P4/8/PPP1PPPP/RNBQKBNR w KQkq - 0 2'));
+  assert.ok(engine.writes.includes('position startpos moves d2d4 e7e6'));
   assert.equal(engine.writes.filter(line => line.startsWith('go ')).length, 1);
 
   engine.emitBestMove('bestmove c1f4 ponder g8f6');

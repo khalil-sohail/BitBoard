@@ -96,7 +96,7 @@ Tuning never promotes automatically. The candidate executable for this example i
 
 ## Current limitations
 
-Use the application with trusted local clients. Reconnect behavior, game history/Undo, player ownership on board flip, and some Analysis and native terminal-scoring paths have known defects. Fair Play hides analysis in the interface but still receives engine telemetry. No calibrated Elo, WCAG conformance or production concurrency rating is claimed.
+Use the application with trusted local clients. Training offers a two-ply takeback after a complete turn. Fair Play has no takebacks. Board Flip changes the view. Analysis can inspect earlier positions of completed PGNs. A lost connection pauses the local game and clocks. Starting a new game replaces that record, and same-game recovery is unavailable. Queued Analysis startup and native terminal scoring have known limitations. Fair Play hides analysis in the interface but still receives engine telemetry. No calibrated Elo, WCAG conformance or production concurrency rating is claimed.
 
 ## Screenshots
 

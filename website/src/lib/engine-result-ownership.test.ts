@@ -93,6 +93,6 @@ assert.match(server, /if \(activeSearch\.purpose === 'opponent' && move !== null
 assert.match(server, /STALE_APPLICATION_ACK/);
 assert.match(controller, /resultRequestId = startResolvedAnalysis\(fen, 'training-result-review'\)/);
 assert.match(controller, /bestMoveResult\.requestId !== pendingReview\.resultRequestId/);
-assert.match(controller, /startAnalysis\(rootFen, \[\], undefined/);
+assert.match(controller, /startAnalysis\(rootFen, position, undefined/);
 
 console.log('engine result acknowledgment ownership tests passed');

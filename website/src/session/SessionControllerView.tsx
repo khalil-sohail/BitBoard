@@ -18,18 +18,18 @@ export function SessionControllerView() {
       lifecycle: lifecycle.status, connectionStatus: session.fairPlay.connectionStatus,
       queuePosition: session.fairPlay.queuePosition, searchRetryCount: session.fairPlay.searchRetryCount,
       waitingForSessionReady: session.fairPlay.waitingForSessionReady, currentTurn: session.fairPlay.currentTurn,
-      playerColor: board.orientation, whiteMs: clocks.value.whiteMs, blackMs: clocks.value.blackMs,
+      playerColor: setup.playerColor, whiteMs: clocks.value.whiteMs, blackMs: clocks.value.blackMs,
       untimed: clocks.timeControl.initialMs === 0,
     })
     : mode.isTraining
       ? buildTrainingCompactStatus({
         lifecycle: lifecycle.status, state: training.state, connectionStatus: engine.status,
-        currentTurn: training.currentTurn, playerColor: board.orientation,
+        currentTurn: training.currentTurn, playerColor: setup.playerColor,
         latestGrade: history.grades.at(-1)?.grade, hasLatestFeedback: history.grades.length > 0,
       })
       : buildAnalysisCompactStatus({
         lifecycle: lifecycle.status, connectionStatus: engine.status,
-        paused: session.analysis.paused, snapshot: session.analysis.snapshot,
+        terminal: session.analysis.termination, paused: session.analysis.paused, snapshot: session.analysis.snapshot,
       });
 
   return (
@@ -99,7 +99,7 @@ export function SessionControllerView() {
             searchRetryCount={session.fairPlay.searchRetryCount}
             waitingForSessionReady={session.fairPlay.waitingForSessionReady}
             currentTurn={session.fairPlay.currentTurn}
-            playerColor={board.orientation}
+            playerColor={setup.playerColor}
             whiteMs={clocks.value.whiteMs}
             blackMs={clocks.value.blackMs}
             activeClock={clocks.value.activeSide}
@@ -119,7 +119,7 @@ export function SessionControllerView() {
             state={training.state}
             connectionStatus={engine.status}
             currentTurn={training.currentTurn}
-            playerColor={board.orientation}
+            playerColor={setup.playerColor}
             difficulty={setup.difficulty}
             analysisInfo={training.analysisInfo}
             hintView={training.hint.hintView}
@@ -141,6 +141,8 @@ export function SessionControllerView() {
             lifecycle={lifecycle.status}
             connectionStatus={engine.status}
             queuePosition={engine.queuePosition}
+            terminal={session.analysis.termination}
+            recordedResult={session.analysis.recordedResult}
             paused={session.analysis.paused}
             source={session.analysis.source}
             positionTurn={session.analysis.positionTurn}
