@@ -104,8 +104,9 @@ class FakeEngineProcess extends EventEmitter {
   }
 }
 
-function createPool(): EnginePoolManager {
+function createPool(queueCapacity = 20): EnginePoolManager {
   return new EnginePoolManager({
+    queueCapacity,
     maxConcurrent: 1,
     enginePath: process.execPath,
     idleTimeoutMs: 30_000,
@@ -417,7 +418,25 @@ async function testFailedNativeInitializationReaped(): Promise<void> {
   assert.equal(pool.getDebugState().reservedMiB, 0);
 }
 
+async function testQueueCapacity(): Promise<void> {
+  const pool = createPool(1);
+  const [active, queued, refused] = [new MockSocket(), new MockSocket(), new MockSocket()];
+  pool.handleConnection(active.asWebSocket(), 'active');
+  await waitForMessage(active, 'ready');
+  pool.handleConnection(queued.asWebSocket(), 'queued');
+  pool.handleConnection(queued.asWebSocket(), 'queued');
+  pool.handleConnection(refused.asWebSocket(), 'full');
+  assert.equal(refused.readyState, WebSocket.CLOSED);
+  assert.deepEqual(pool.getDebugState().queuedIds, ['queued']);
+  queued.emit('message', Buffer.from('{"type":"releaseSession"}'));
+  assert.deepEqual(pool.getDebugState().queuedIds, []);
+  assert.deepEqual(pool.getDebugState().activeIds, ['active']);
+  active.close();
+  await pool.shutdown();
+}
+
 async function run(): Promise<void> {
+  await testQueueCapacity();
   await testFailedNativeInitializationReaped();
   const resources = engineResourcePolicy({ BITBOARD_HASH_MIB: '1', BITBOARD_ENGINE_COUNT: '2' });
   await testProcessReservations(resources);

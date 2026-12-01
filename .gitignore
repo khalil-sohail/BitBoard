@@ -1,4 +1,7 @@
 .env
+.env.*
+/.aws/
+/tuning/*.local.json
 !/.env.example
 .vscode/*
 .github/

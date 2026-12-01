@@ -24,8 +24,16 @@ assert.match(host, /<FairPlaySetupForm/);
 assert.equal(validateFen(''), 'Enter a FEN position.');
 assert.ok(validateFen('not a fen'));
 assert.equal(validateFen('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1'), null);
+assert.ok(validateFen(' '.repeat(257)));
+const annotated = '1. e4 {' + 'a'.repeat(65536 - '1. e4 {}'.length) + '}';
+assert.equal(validatePgn(annotated), null);
+assert.ok(validatePgn(annotated + ' '));
+const cycles = 'Nf3 Nf6 Ng1 Ng8 '.repeat(128);
+assert.equal(validatePgn(cycles), null);
+assert.ok(validatePgn(cycles + 'Nf3'));
 assert.equal(validatePgn(''), 'Paste a PGN game.');
 assert.ok(validatePgn('not a pgn'));
+assert.ok(validatePgn('[SetUp "1"]\n[FEN "4k3/8/8/8/8/8/8/4K3 b - - 0 10001"]\n\n*'));
 assert.equal(validatePgn('1. e4 e5 2. Nf3 Nc6'), null);
 
 assert.match(dialog, /previouslyFocused/);

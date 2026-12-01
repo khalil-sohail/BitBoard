@@ -252,6 +252,10 @@ export function useEngine() {
             setStatus('disconnected');
             break;
           case 'error':
+            if (data.code === 'RATE_LIMITED' && data.requestId === undefined) {
+              addToast(data.message, 'warning');
+              break;
+            }
             if (data.requestId === undefined ||
                 shouldAcceptSearchResponse({ activeRequestId: activeRequestIdRef.current }, data.requestId)) {
               invalidateActiveRequest();

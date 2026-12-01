@@ -290,7 +290,7 @@ async function createManualSession(): Promise<{ pool: EnginePoolManager; engine:
 }
 
 async function createManualSessionFactory(options: Pick<NonNullable<ConstructorParameters<typeof EnginePoolManager>[0]>,
-  'stopAckTimeoutMs' | 'depthSearchWatchdogMs' | 'searchWatchdogToleranceMs'> = {}): Promise<{
+  'stopAckTimeoutMs' | 'depthSearchWatchdogMs' | 'searchWatchdogToleranceMs' | 'requestBurst' | 'now'> = {}): Promise<{
   pool: EnginePoolManager;
   engines: ManualEngineProcess[];
   socket: MockSocket;
@@ -373,6 +373,12 @@ function testJsonBoundary(): void {
   assertInvalid([], 'INVALID_MESSAGE');
   assertInvalid('stop', 'INVALID_MESSAGE');
   assertInvalid({ type: 'unknown' }, 'UNKNOWN_MESSAGE_TYPE');
+
+  assertInvalid({ type: 'newgame', enginePath: 'extra' }, 'INVALID_MESSAGE');
+  assertInvalid({ type: 'stop', unexpected: 1 }, 'INVALID_MESSAGE');
+  assertInvalid(opponentSearch({ wtime: null, btime: 0 }), 'INVALID_NUMBER');
+  assertInvalid(analysisSearch({ searchLimit: { mode: 'depth', depth: 2, movetimeMs: 1 } }), 'INVALID_MESSAGE');
+  assertValid({ type: 'position', fen: DEFAULT_START_FEN, moves: Array(512).fill('g1f3') });
 
   const oversized = parseClientMessage(Buffer.from(JSON.stringify({ type: 'newgame', pad: 'x'.repeat(20_000) })));
   assert.equal(oversized.ok, false);
@@ -536,6 +542,10 @@ async function testInvalidInputDoesNotWriteToEngine(): Promise<void> {
   socket.emitRawMessage(JSON.stringify({ type: 'position', fen: `${DEFAULT_START_FEN}\n`, moves: [] }));
   await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(socket.sent[socket.sent.length - 1].code, 'INVALID_FEN');
+  assert.deepEqual(engine.writes, []);
+
+  socket.emitRawMessage(JSON.stringify({ type: 'position', fen: DEFAULT_START_FEN, moves: ['a1a8'] }));
+  assert.equal(socket.sent.at(-1)?.code, 'POSITION_MISMATCH');
   assert.deepEqual(engine.writes, []);
 
   socket.emitRawMessage(JSON.stringify({ type: 'position', fen: DEFAULT_START_FEN, moves: ['e2e4'] }));
@@ -1616,7 +1626,31 @@ async function testOldFenMismatchRejectsApplication(): Promise<void> {
   socket.close();
 }
 
+async function testRequestBudget(): Promise<void> {
+  let time = 100;
+  const { socket, engines, pool } = await createManualSessionFactory({ requestBurst: 1, now: () => time });
+  const send = (data: unknown) => socket.emitRawMessage(JSON.stringify(data));
+  send(opponentSearch({ depth: 2 }));
+  engines[0].emitBestMove('bestmove e2e4');
+  acknowledgeAppliedMove(socket, await waitForMessage(socket, 'bestmove'));
+  await waitForMessage(socket, 'move-applied');
+  const count = engines[0].writes.length;
+  send(analysisSearch({ requestId: 2, depth: 2 }));
+  assert.equal(socket.sent.at(-1)?.code, 'RATE_LIMITED');
+  assert.equal(socket.sent.at(-1)?.requestId, 2);
+  assert.equal(engines[0].writes.length, count);
+  time += 125;
+  send(analysisSearch({ requestId: 3, depth: 2 }));
+  assert.equal(engines[0].writes.at(-1), 'go depth 2');
+  send({ type: 'stop', requestId: 3 });
+  assert.equal(engines[0].writes.at(-1), 'stop');
+  send({ type: 'releaseSession' });
+  assert.equal(socket.readyState, WebSocket.CLOSED);
+  await pool.shutdown();
+}
+
 async function run(): Promise<void> {
+  await testRequestBudget();
   testJsonBoundary();
   testFenValidation();
   testMoveValidation();

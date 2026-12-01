@@ -1,4 +1,5 @@
-import { RawData } from 'ws';
+import { MAX_FEN_LENGTH, MAX_MOVES } from './chess-input-limits';
+import type { RawData } from 'ws';
 import { validateFen } from 'chess.js';
 import { isEngineDifficulty } from './engine-difficulty';
 import type { EngineDifficulty, SearchPurpose } from './engine-difficulty';
@@ -6,9 +7,7 @@ import type { EngineDifficulty, SearchPurpose } from './engine-difficulty';
 export const DEFAULT_START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
 export const ANALYSIS_MULTIPV = 3;
 
-const MAX_RAW_MESSAGE_BYTES = 16 * 1024;
-const MAX_FEN_LENGTH = 256;
-const MAX_MOVES = 512;
+export const MAX_RAW_MESSAGE_BYTES = 16 * 1024;
 const MAX_DEPTH = 64;
 const MAX_TIME_MS = 24 * 60 * 60 * 1000;
 const MAX_INCREMENT_MS = 60 * 60 * 1000;
@@ -173,7 +172,7 @@ function validateString(value: unknown, field: string): ParseResult<string> {
   return ok(value);
 }
 
-function validateFenString(value: unknown): ParseResult<string> {
+export function validateFenString(value: unknown): ParseResult<string> {
   const stringResult = validateString(value, 'fen');
   if (stringResult.ok === false) {
     return err('INVALID_FEN', stringResult.error.message);
@@ -302,6 +301,11 @@ function validateSearchLimit(value: unknown): ParseResult<SearchLimit | undefine
     return err('INVALID_MESSAGE', 'searchLimit must be an object.');
   }
 
+  const fields = value.mode === 'clock' ? ['wtime', 'btime', 'winc', 'binc', 'movestogo']
+    : value.mode === 'depth' ? ['depth'] : ['movetimeMs'];
+  if (Object.keys(value).some(key => key !== 'mode' && !fields.includes(key))) {
+    return err('INVALID_MESSAGE', 'Unexpected searchLimit field.');
+  }
   if (value.mode === 'depth') {
     const depth = validateInteger(value.depth, 'searchLimit.depth', 1, MAX_DEPTH);
     if (depth.ok === false) return err(depth.error.code, depth.error.message);
@@ -398,22 +402,25 @@ function validateMoveMessage(record: Record<string, unknown>): ParseResult<MoveM
     return err('INVALID_MESSAGE', 'Clock mode requires both wtime and btime.');
   }
 
-  const wtime = validateInteger(record.wtime ?? 0, 'wtime', 0, MAX_TIME_MS);
+  const wtime = validateInteger(record.wtime === undefined ? 0 : record.wtime, 'wtime', 0, MAX_TIME_MS);
   if (wtime.ok === false) return wtime;
 
-  const btime = validateInteger(record.btime ?? 0, 'btime', 0, MAX_TIME_MS);
+  const btime = validateInteger(record.btime === undefined ? 0 : record.btime, 'btime', 0, MAX_TIME_MS);
   if (btime.ok === false) return btime;
 
-  const winc = validateInteger(record.winc ?? 0, 'winc', 0, MAX_INCREMENT_MS);
+  const winc = validateInteger(record.winc === undefined ? 0 : record.winc, 'winc', 0, MAX_INCREMENT_MS);
   if (winc.ok === false) return winc;
 
-  const binc = validateInteger(record.binc ?? 0, 'binc', 0, MAX_INCREMENT_MS);
+  const binc = validateInteger(record.binc === undefined ? 0 : record.binc, 'binc', 0, MAX_INCREMENT_MS);
   if (binc.ok === false) return binc;
 
   const depth = optionalInteger(record.depth, 'depth', 1, MAX_DEPTH);
   if (depth.ok === false) return depth;
 
-  const movetime = optionalInteger(record.movetime ?? record.movetimeMs, 'movetime', 1, MAX_TIME_MS);
+  if (record.movetime !== undefined && record.movetimeMs !== undefined) {
+    return err('INVALID_MESSAGE', 'Specify only one move-time value.');
+  }
+  const movetime = optionalInteger(record.movetime === undefined ? record.movetimeMs : record.movetime, 'movetime', 1, MAX_TIME_MS);
   if (movetime.ok === false) return movetime;
 
   const movestogo = optionalInteger(record.movestogo, 'movestogo', 1, MAX_MOVES);
@@ -437,7 +444,7 @@ function validateMoveMessage(record: Record<string, unknown>): ParseResult<MoveM
     return err('INVALID_MESSAGE', 'movestogo is only valid with clock mode.');
   }
 
-  const multiPv = validateInteger(record.multiPv ?? 1, 'multiPv', 1, MAX_MULTIPV);
+  const multiPv = validateInteger(record.multiPv === undefined ? 1 : record.multiPv, 'multiPv', 1, MAX_MULTIPV);
   if (multiPv.ok === false) return multiPv;
 
   const difficulty = validateDifficulty(record.difficulty);
@@ -605,10 +612,22 @@ function validateResultAckMessage(record: Record<string, unknown>): ParseResult<
   if (record.failureReason !== undefined) {
     const parsed = validateString(record.failureReason, 'failureReason');
     if (parsed.ok === false) return parsed;
+    if (parsed.value.length > 128) return err('INVALID_MESSAGE', 'failureReason is too long.');
     failureReason = parsed.value;
   }
   return ok({ type: 'resultAck', requestId: requestId.value, positionKey: positionKey.value, applied: record.applied, oldFen: oldFen.value, ...(newFen ? { newFen } : {}), ...(failureReason ? { failureReason } : {}) });
 }
+
+const messageFields: Record<ClientMessage['type'], readonly string[]> = {
+  move: ['requestId', 'purpose', 'ponder', 'fen', 'moves', 'wtime', 'btime', 'winc', 'binc', 'depth', 'multiPv', 'difficulty', 'searchLimit', 'movetime', 'movetimeMs', 'movestogo'],
+  analyze: ['requestId', 'purpose', 'fen', 'moves', 'depth', 'multiPv', 'searchLimit'],
+  position: ['fen', 'moves'],
+  setoption: ['name', 'value'],
+  resultAck: ['requestId', 'positionKey', 'applied', 'oldFen', 'newFen', 'failureReason'],
+  stop: ['requestId'],
+  releaseSession: [],
+  newgame: [],
+};
 
 export function validateClientMessage(value: unknown): ParseResult<ClientMessage> {
   if (!isRecord(value)) {
@@ -621,6 +640,11 @@ export function validateClientMessage(value: unknown): ParseResult<ClientMessage
 
   if (containsLineBreak(value.type)) {
     return err('INVALID_MESSAGE', 'Message type must not contain line breaks.');
+  }
+
+  if (Object.prototype.hasOwnProperty.call(messageFields, value.type) &&
+      Object.keys(value).some(key => key !== 'type' && !messageFields[value.type as ClientMessage['type']].includes(key))) {
+    return err('INVALID_MESSAGE', 'Unexpected message field.');
   }
 
   switch (value.type) {

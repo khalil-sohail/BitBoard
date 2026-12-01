@@ -56,6 +56,20 @@ Standalone UCI retains adjustable Hash sizes up to 32,768 MiB on 64-bit systems.
 
 Make sets `NODE_ENV` to `development` or `production`. The server reads the root file before initializing Next and the engine pool. Offline tuning, tournaments and direct UCI execution do not read it. Next retains its framework-specific precedence under `website/`: shell, `.env.<mode>.local`, `.env.local`, `.env.<mode>`, then `.env`. These files do not configure the managed pool. All settings in the table are server-only. The browser derives its socket URL from the page origin. Startup checks the port, executable and book before accepting sessions.
 
+## Application limits
+
+The engine accepts same-origin HTTP browser upgrades to `/api/engine`. Use the configured hostname or the listener’s local IP and port. A loopback connection also accepts `localhost`. Local integration clients may omit Origin. Forwarded headers have no role in admission. Use trusted clients even when explicitly binding another interface.
+
+| Resource | Local policy |
+|---|---|
+| Engine WebSockets | Up to the configured engine count plus 20 connections (22 by default). Each connection requests one slot. The FIFO holds up to 20 waiters. Disconnect or release frees a queue place. |
+| New engine connections | A server-wide burst up to the connection limit, replenished at two upgrades/second. A full server rejects the upgrade with HTTP 503. A depleted upgrade allowance returns 429. Retry later. |
+| Engine messages | Text JSON, at most 16,384 UTF-8 bytes per message. Binary closes with 1003, oversize with 1009. Compression is disabled. |
+| Requests per connection | Burst of 24, replenished at eight/second. Excess work returns `RATE_LIMITED`. Stop, release and the acknowledgment matching the outstanding result can proceed immediately. |
+| Positions and imports | FEN up to 256 characters, six fields. A move list or imported PGN mainline supports up to 512 half-moves. PGN input supports 65,536 UTF-16 code units including annotations. The browser parses PGN locally. |
+
+Admission limits apply to one server. Unrestricted public access remains unsupported.
+
 ## Engine and offline tuning
 
 ```sh
@@ -82,7 +96,7 @@ Tuning never promotes automatically. The candidate executable for this example i
 
 ## Current limitations
 
-Use the application with trusted local clients. Dependency security, reconnect behavior, game history/Undo, player ownership on board flip, and some Analysis and native terminal-scoring paths have known defects. Fair Play hides analysis in the interface but still receives engine telemetry. No calibrated Elo, WCAG conformance or production concurrency rating is claimed.
+Use the application with trusted local clients. Reconnect behavior, game history/Undo, player ownership on board flip, and some Analysis and native terminal-scoring paths have known defects. Fair Play hides analysis in the interface but still receives engine telemetry. No calibrated Elo, WCAG conformance or production concurrency rating is claimed.
 
 ## Screenshots
 

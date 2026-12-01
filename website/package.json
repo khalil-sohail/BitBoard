@@ -36,12 +36,12 @@
     "test:result-acknowledgment": "ts-node --project tsconfig.server.json src/lib/engine-result-ownership.test.ts",
     "test:result-acknowledgment-integration": "node scripts/result-acknowledgment.browser.integration.mjs",
     "test:config": "ts-node --project tsconfig.server.json src/lib/server-config.test.ts",
-    "test:server": "npm run test:config && npm run test:queue && npm run test:protocol && npm run test:fair-play && npm run test:engine-filter && npm run test:evaluation && npm run test:difficulty && npm run test:terminal && npm run test:time-policy && npm run test:search-policy && npm run test:promotion && npm run test:training-hint && npm run test:training-machine && npm run test:board-arrows && npm run test:ownership && npm run test:accessibility && npm run test:layout && npm run test:controller && npm run test:gameplay-integration && npm run test:setup && npm run test:fair-play-ui && npm run test:training-ui && npm run test:analysis-ui && npm run test:live-data && npm run test:responsive-session && npm run test:result-acknowledgment"
+    "test:server": "npm run test:config && npm run test:transport && npm run test:queue && npm run test:protocol && npm run test:fair-play && npm run test:engine-filter && npm run test:evaluation && npm run test:difficulty && npm run test:terminal && npm run test:time-policy && npm run test:search-policy && npm run test:promotion && npm run test:training-hint && npm run test:training-machine && npm run test:board-arrows && npm run test:ownership && npm run test:accessibility && npm run test:layout && npm run test:controller && npm run test:gameplay-integration && npm run test:setup && npm run test:fair-play-ui && npm run test:training-ui && npm run test:analysis-ui && npm run test:live-data && npm run test:responsive-session && npm run test:result-acknowledgment",
+    "test:transport": "ts-node --project tsconfig.server.json src/lib/engine-transport.test.ts"
   },
   "dependencies": {
-    "@next/env": "16.2.9",
     "chess.js": "^1.4.0",
-    "next": "^16.2.9",
+    "next": "^16.4.6",
     "react": "^19.2.7",
     "react-chessboard": "^5.10.0",
     "react-dom": "^19.2.7",
@@ -55,12 +55,9 @@
     "@types/react-dom": "^19",
     "@types/ws": "^8.18.1",
     "eslint": "^9",
-    "eslint-config-next": "^16.2.9",
+    "eslint-config-next": "^16.4.6",
     "tailwindcss": "^4",
     "ts-node": "^10.9.2",
     "typescript": "^5"
-  },
-  "overrides": {
-    "postcss": "8.5.15"
   }
 }

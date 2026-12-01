@@ -1,3 +1,5 @@
+import { requestBudget } from './request-budget';
+import { QUEUE_CAPACITY } from './engine-transport';
 import { engineResourcePolicy } from './engine-resources';
 import { spawn, ChildProcess, SpawnOptions } from 'child_process';
 import { RawData, WebSocket } from 'ws';
@@ -169,6 +171,9 @@ interface QueuedClient {
 
 type EnginePoolOptions = {
   debug?: boolean;
+  queueCapacity?: number;
+  requestBurst?: number;
+  now?: () => number;
   startupTimeoutMs?: number;
   enginePath?: string;
   bookPath?: string;
@@ -207,9 +212,15 @@ export class EnginePoolManager {
   private stopAckTimeoutMs: number;
   private depthSearchWatchdogMs: number;
   private spawnEngineProcess: (enginePath: string, args: string[], options?: SpawnOptions) => ChildProcess;
-  private sessionGenerations = new Map<string, number>();
+  private sessionGenerations = new WeakMap<WebSocket, number>();
+  private readonly queueCapacity: number;
+  private readonly requestBurst: number;
+  private readonly now: () => number;
 
   public constructor(options: EnginePoolOptions = {}) {
+    this.queueCapacity = options.queueCapacity ?? QUEUE_CAPACITY;
+    this.requestBurst = options.requestBurst ?? 24;
+    this.now = options.now ?? (() => performance.now());
     this.resources = options.resources ?? engineResourcePolicy({
       BITBOARD_ENGINE_COUNT: options.maxConcurrent?.toString(),
     });
@@ -233,16 +244,50 @@ export class EnginePoolManager {
     }
 
     if (this.closing) { ws.close(); return; }
+    if (this.active.has(id) || this.waitQueue.some(entry => entry.id === id)) return;
+    this.attachMessageHandler(ws, id);
     if (this.canAdmit()) {
       this.spawnEngine(ws, id);
     } else {
-      if (this.waitQueue.length >= 20) {
+      if (this.waitQueue.length >= this.queueCapacity) {
+        console.warn('Engine queue capacity reached');
         this.sendIfOpen(ws, JSON.stringify({ type: 'error', message: 'Server is full. Try again later.' }));
         ws.close();
         return;
       }
+      if (this.debug) console.log('Engine reservation unavailable, queueing connection');
       this.enqueueClient(ws, id);
     }
+  }
+
+  private attachMessageHandler(ws: WebSocket, id: string) {
+    // The bucket belongs to the socket, including queueing and engine replacement.
+    const admit = requestBudget(this.requestBurst, 8, this.now);
+    ws.on('message', (raw: RawData, binary: boolean) => {
+      if (!this.isSocketOpen(ws)) return;
+      if (binary) { ws.close(1003, 'Text messages required'); return; }
+      const parsed = parseClientMessage(raw);
+      const data = parsed.ok === true ? parsed.value : undefined;
+      const session = this.active.get(id);
+      const receipt = session?.awaitingMoveApplication;
+      const immediate = data?.type === 'stop' || data?.type === 'releaseSession' ||
+        (data?.type === 'resultAck' && receipt?.requestId === data.requestId && receipt.position.key === data.positionKey);
+      if (!immediate && !admit()) {
+        this.sendIfOpen(ws, JSON.stringify({ type: 'error', code: 'RATE_LIMITED',
+          ...(data && 'requestId' in data ? { requestId: data.requestId } : {}),
+          message: 'Too many requests. Try again shortly.' }));
+        return;
+      }
+      if (parsed.ok === false) {
+        if (this.debug) console.warn('Invalid engine message:', parsed.error.code);
+        this.sendIfOpen(ws, JSON.stringify({ type: 'error', ...parsed.error }));
+      } else if (!session && parsed.value.type === 'releaseSession') {
+        this.removeQueuedClient(id);
+        ws.close();
+      } else {
+        this.handleClientMessage(id, parsed.value);
+      }
+    });
   }
 
   public async shutdown() {
@@ -274,7 +319,7 @@ export class EnginePoolManager {
   }
 
   private enqueueClient(ws: WebSocket, id: string) {
-    if (!this.isSocketOpen(ws) || this.waitQueue.some(item => item.id === id)) {
+    if (!this.isSocketOpen(ws)) {
       return;
     }
 
@@ -393,8 +438,8 @@ export class EnginePoolManager {
       return;
     }
 
-    const sessionGeneration = (this.sessionGenerations.get(id) ?? 0) + 1;
-    this.sessionGenerations.set(id, sessionGeneration);
+    const sessionGeneration = (this.sessionGenerations.get(ws) ?? 0) + 1;
+    this.sessionGenerations.set(ws, sessionGeneration);
     const session: EngineSession = {
       id,
       process: engineProcess,
@@ -509,10 +554,6 @@ export class EnginePoolManager {
     }
 
     if (attachSocketHandlers) {
-      ws.on('message', (message) => {
-        this.handleRawClientMessage(id, ws, message);
-      });
-
       ws.on('close', () => {
         this.terminateSession(id, 'disconnected');
       });
@@ -743,20 +784,6 @@ export class EnginePoolManager {
 
   // ── Client message handler ─────────────────────────────────────────────────
 
-  private handleRawClientMessage(id: string, ws: WebSocket, raw: RawData) {
-    const parsed = parseClientMessage(raw);
-    if (parsed.ok === false) {
-      this.sendIfOpen(ws, JSON.stringify({
-        type: 'error',
-        code: parsed.error.code,
-        message: parsed.error.message,
-      }));
-      return;
-    }
-
-    this.handleClientMessage(id, parsed.value);
-  }
-
   private handleClientMessage(id: string, data: ClientMessage) {
     const session = this.active.get(id);
     if (!session || !session.process.stdin) return;
@@ -764,6 +791,12 @@ export class EnginePoolManager {
     if (!session.ready && data.type !== 'releaseSession') {
       this.sendIfOpen(session.ws, JSON.stringify({ type: 'error', code: 'ENGINE_NOT_READY',
         ...('requestId' in data ? { requestId: data.requestId } : {}), message: 'Engine is initializing' }));
+      return;
+    }
+    if ('moves' in data && data.moves.length && !resolveExactPosition(data.fen, data.moves)) {
+      this.sendIfOpen(session.ws, JSON.stringify({ type: 'error', code: 'POSITION_MISMATCH',
+        ...('requestId' in data ? { requestId: data.requestId } : {}),
+        message: 'Move list does not match the supplied position.' }));
       return;
     }
     this.updateActivity(id);

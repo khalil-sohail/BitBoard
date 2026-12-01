@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import type { Socket } from 'node:net';
 import { basename, dirname } from 'node:path';
 import next from 'next';
-import { WebSocketServer } from 'ws';
+import { engineTransport, QUEUE_CAPACITY, supportedOrigin } from './src/lib/engine-transport';
 import { NON_TABLE_MIB } from './src/lib/engine-resources';
 import { EnginePoolManager } from './src/lib/engine-session';
 import { loadRuntimeConfig, validateEngineResources } from './src/lib/server-config';
@@ -22,7 +22,9 @@ async function main() {
   });
   const app = next({ dir, dev, hostname, port });
   const pool = new EnginePoolManager({ enginePath, bookPath, debug, resources: engineResources });
-  const wsServer = new WebSocketServer({ noServer: true });
+  const transport = engineTransport(hostname, port, engineResources.maxEngines + QUEUE_CAPACITY,
+    (ws, id) => pool.handleConnection(ws, id));
+  const wsServer = transport.server;
   let ready = false;
   let closing = false;
   let preparing: Promise<void> | undefined;
@@ -52,6 +54,9 @@ async function main() {
   // Reserve the port before preparing Next or acquiring any engine sessions.
   const handle = app.getRequestHandler();
   server.on('request', (req, res) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'same-origin');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     if (!ready) { res.writeHead(503).end('Starting Bitboard'); return; }
     void handle(req, res).catch(error => {
       console.error('Request failed', error);
@@ -63,14 +68,11 @@ async function main() {
     const pathname = req.url?.split('?')[0];
     if (pathname === '/api/engine') {
       if (!ready) { socket.destroy(); return; }
-      wsServer.handleUpgrade(req, socket, head, ws => {
-        const sessionId = Math.random().toString(36).substring(2, 15);
-        pool.handleConnection(ws, sessionId);
-      });
-    } else if (!dev) {
+      transport.upgrade(req, socket, head);
+    } else if (!(ready && dev && pathname === '/_next/hmr' && supportedOrigin(req, hostname, port))) {
       socket.destroy();
     }
-    // Next installs its own upgrade listener for development hot reload.
+    // Next installs the development HMR listener when it serves the page.
   });
   try {
     await new Promise<void>((resolve, reject) => {

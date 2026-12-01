@@ -2,6 +2,8 @@ import { useState, useCallback, useEffect, useRef } from 'react';
 import { Chess, Move } from 'chess.js';
 import { PlayerColor } from '../types/engine';
 
+import { parseImportedPgn, validateFen } from '../components/setup/analysis-setup-validation';
+
 export function useChessGame() {
   const [game, setGame] = useState(new Chess());
   const [moveHistory, setMoveHistory] = useState<Move[]>([]);
@@ -107,6 +109,7 @@ export function useChessGame() {
    */
   const loadFen = useCallback((fen: string): boolean => {
     try {
+      if (validateFen(fen)) return false;
       const newGame = new Chess(fen);
       setGame(newGame);
       setMoveHistory([]);
@@ -123,13 +126,10 @@ export function useChessGame() {
 
   const loadPgn = useCallback((pgnString: string): string | false => {
     try {
-      const newGame = new Chess();
-      newGame.loadPgn(pgnString);
+      const newGame = parseImportedPgn(pgnString);
       setGame(newGame);
-      setMoveHistory(newGame.history({ verbose: true }) as Move[]);
-      
-      // Reconstruct uciHistory
       const moves = newGame.history({ verbose: true }) as Move[];
+      setMoveHistory(moves);
       setUciHistory(moves.map(m => m.from + m.to + (m.promotion || '')));
       
       return newGame.fen();
