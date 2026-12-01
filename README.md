@@ -34,24 +34,27 @@ The browser regression needs an installed Google Chrome or Chromium. Set `CHROME
 
 ## Optional server configuration
 
-No environment file is required. Set overrides in the shell or standard Next environment files under `website/`. Shell values take precedence. Relative resource paths are resolved from `website/`.
+Both commands work with the defaults below. Keep local overrides in `.env` at the repository root. If the file does not yet exist, create it with `cp .env.example .env`. Edit it and run `make dev` or `make prod`. Restart the server to apply edits. An explicit shell value takes precedence over the root file, which takes precedence over the default. For example, `BITBOARD_ENGINE_COUNT=1 make prod` overrides only the count.
+
+Use literal values and quote paths containing spaces or `#`. Shell expressions and `$VAR` references are literal text in the root file. Absolute paths work. Relative engine and book paths retain their historical base, `website/`. To migrate from the former `website/.env.local`, copy the supported overrides below to the root file and archive the original privately. Retired split-port settings are obsolete.
 
 | Variable | Default and use |
 |---|---|
-| `PORT` | 3000. Example: `PORT=3100 make prod`. |
+| `PORT` | 3000, decimal integer 1–65535. Example: `PORT=3100 make prod`. |
 | `BITBOARD_HOST` | 127.0.0.1. Use an explicit address only on a trusted network. |
 | `ENGINE_PATH` | `../engine/chess-engine`. A trusted Bitboard-compatible executable supporting the fixed managed Hash handshake. |
 | `BOOK_PATH` | `../engine/openings/performance.bin`. A readable Polyglot book up to 64 MiB, passed explicitly to the child. |
 | `BITBOARD_HASH_MIB` | 32 MiB. Fixed table budget per managed engine, range 1–64. |
 | `BITBOARD_ENGINE_COUNT` | 2 concurrent processes, range 1–4. Additional clients join the existing queue. |
-| `BITBOARD_ENGINE_POOL_MIB` | 320 MiB. Must cover engine count × (Hash + 128 MiB), maximum 768 MiB. |
-| `DEBUG` | Set to `true` for detailed bridge logs. |
+| `DEBUG` | Default `false`. Use `true` for detailed bridge logs. |
 
-Both runtimes validate these integer settings at startup. Each child reserves its Hash budget plus 128 MiB for book loading, search and runtime overhead until process close. One search worker serves each engine. The table is allocated once at startup. Browser sessions cannot resize it. These reservations apply to one server instance. Actual RSS varies, and the host supplies any hard OS memory ceiling.
+Both runtimes validate Hash and engine count at startup. Each child reserves its Hash budget plus 128 MiB for book loading, search and runtime overhead until process close. The server calculates the aggregate budget as `(hashMiB + 128) × engineCount`. The defaults reserve 160 MiB per engine and 320 MiB across the pool. Four engines with 64 MiB Hash reach the 768 MiB ceiling. If your root `.env` or shell still sets `BITBOARD_ENGINE_POOL_MIB`, remove it to silence the startup warning. Its value is ignored.
+
+One search worker serves each engine. The table is allocated once at startup. Browser sessions cannot resize it. These logical reservations apply to one server instance. Actual RSS varies, and the host supplies any hard OS memory ceiling.
 
 Standalone UCI retains adjustable Hash sizes up to 32,768 MiB on 64-bit systems. A resize can temporarily hold both tables. Failed allocations preserve the current table.
 
-Launch commands set `NODE_ENV`. Configuration stays on the server. The browser derives its socket URL from the page origin. Startup checks the port, executable and book before accepting sessions.
+Make sets `NODE_ENV` to `development` or `production`. The server reads the root file before initializing Next and the engine pool. Offline tuning, tournaments and direct UCI execution do not read it. Next retains its framework-specific precedence under `website/`: shell, `.env.<mode>.local`, `.env.local`, `.env.<mode>`, then `.env`. These files do not configure the managed pool. All settings in the table are server-only. The browser derives its socket URL from the page origin. Startup checks the port, executable and book before accepting sessions.
 
 ## Engine and offline tuning
 

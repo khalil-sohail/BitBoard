@@ -14,9 +14,10 @@ let debugPort;
 const appUrl = `http://127.0.0.1:${appPort}/`;
 const chromeBinary = process.env.CHROME_BIN || ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/opt/google/chrome/chrome'].find(existsSync);
 const children = [];
+const engineBinary = join(process.cwd(), '../engine/chess-engine');
 
 if (!existingPort && !existsSync('.next/BUILD_ID')) throw new Error('Run npm run build before the browser integration test.');
-if (!existsSync('../engine/chess-engine')) throw new Error('Build engine/chess-engine before the browser integration test.');
+if (!existsSync(engineBinary)) throw new Error('Build engine/chess-engine before the browser integration test.');
 if (!chromeBinary || !existsSync(chromeBinary)) throw new Error(`Chrome was not found at ${chromeBinary}. Set CHROME_BIN to override.`);
 
 const profileDir = mkdtempSync(join(tmpdir(), 'bitboard-result-ack-'));
@@ -118,19 +119,9 @@ async function clickButton(cdp, text) {
   await sleep(200);
 }
 
-async function exerciseArchitectureDialog(cdp) {
-  const focused = await evaluate(cdp, `(() => {
-    const button = [...document.querySelectorAll('button')].find(item => item.textContent?.trim() === 'Architecture');
-    if (!(button instanceof HTMLButtonElement)) return false;
-    button.focus();
-    window.__architectureTrigger = button;
-    return true;
-  })()`);
-  assert.equal(focused, true, 'Architecture trigger was not keyboard focusable');
-  await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
-  await cdp.send('Input.dispatchKeyEvent', { type: 'char', key: 'Enter', code: 'Enter', text: '\r', unmodifiedText: '\r' });
-  await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
-  await waitUntil(() => evaluate(cdp, `Boolean(document.querySelector('[role="dialog"][aria-labelledby]'))`), 2_000, 'Architecture dialog');
+async function assertArchitectureOpen(cdp) {
+  // The portal mounts before the dialog focuses its close button on the next frame.
+  await waitUntil(() => evaluate(cdp, `document.activeElement.matches('[role="dialog"] [aria-label="Close architecture"]')`), 2_000, 'initial focus on Close architecture');
   const opened = await evaluate(cdp, `(() => {
     const dialog = document.querySelector('[role="dialog"][aria-labelledby]');
     const close = dialog?.querySelector('[aria-label="Close architecture"]');
@@ -143,14 +134,68 @@ async function exerciseArchitectureDialog(cdp) {
     };
   })()`);
   assert.deepEqual(opened, { modal: 'true', focusInside: true, closeFocused: true, shellInert: true, bodyOverflow: 'hidden' });
-  await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Tab', code: 'Tab' });
-  await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Tab', code: 'Tab' });
-  assert.equal(await evaluate(cdp, `document.querySelector('[role="dialog"]')?.contains(document.activeElement)`), true, 'Architecture dialog lost its focus trap');
-  await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
-  await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape' });
-  await waitUntil(() => evaluate(cdp, `!document.querySelector('[role="dialog"]')`), 2_000, 'Architecture dialog Escape close');
-  assert.equal(await evaluate(cdp, `document.activeElement === window.__architectureTrigger`), true, 'Architecture dialog did not restore focus');
-  assert.equal(await evaluate(cdp, `document.querySelector('[data-product-app-shell]')?.inert`), false, 'Architecture dialog left the shell inert');
+}
+
+async function pressDialogKey(cdp, key, keyCode, modifiers = 0) {
+  const params = { key, code: key, windowsVirtualKeyCode: keyCode, modifiers };
+  await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...params });
+  if (key === 'Enter') await cdp.send('Input.dispatchKeyEvent', { type: 'char', ...params, text: '\r' });
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...params });
+}
+
+async function assertArchitectureClosed(cdp, previousOverflow) {
+  await waitUntil(() => evaluate(cdp, `!document.querySelector('[role="dialog"]') && document.activeElement === window.__architectureTrigger`), 2_000, 'Architecture dismissal and focus restoration');
+  assert.equal(await evaluate(cdp, `document.querySelector('[data-product-app-shell]').inert`), false, 'Architecture dialog left the shell inert');
+  assert.equal(await evaluate(cdp, `document.body.style.overflow`), previousOverflow, 'Architecture dialog left the scroll lock active');
+}
+
+async function exerciseArchitectureDialog(cdp) {
+  const trigger = await evaluate(cdp, `(() => {
+    const button = [...document.querySelectorAll('button')].find(item => item.textContent?.trim() === 'Architecture');
+    button?.focus();
+    if (!button || document.activeElement !== button) return null;
+    window.__architectureTrigger = button;
+    const rect = button.getBoundingClientRect();
+    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, previousOverflow: document.body.style.overflow };
+  })()`);
+  assert.ok(trigger, 'Architecture trigger was not keyboard focusable');
+
+  await pressDialogKey(cdp, 'Enter', 13);
+  await assertArchitectureOpen(cdp);
+  for (const modifiers of [0, 8]) { // CDP Shift modifier
+    await pressDialogKey(cdp, 'Tab', 9, modifiers);
+    assert.equal(await evaluate(cdp, `document.querySelector('[role="dialog"]').contains(document.activeElement)`), true,
+      `Architecture dialog lost focus on ${modifiers ? 'Shift+Tab' : 'Tab'}`);
+  }
+  await pressDialogKey(cdp, 'Escape', 27);
+  await assertArchitectureClosed(cdp, trigger.previousOverflow);
+
+  // Dismiss as soon as the portal appears, before its scheduled focus frame.
+  // Sample restoration after that frame would have had a chance to steal focus.
+  await evaluate(cdp, `(() => {
+    window.__rapidArchitectureRestored = null;
+    const observer = new MutationObserver(() => {
+      const close = document.querySelector('[aria-label="Close architecture"]');
+      if (!close) return;
+      observer.disconnect();
+      close.click();
+      requestAnimationFrame(() => {
+        window.__rapidArchitectureRestored = document.activeElement === window.__architectureTrigger;
+      });
+    });
+    observer.observe(document.body, { childList: true });
+    window.__architectureTrigger.click();
+  })()`);
+  await waitUntil(() => evaluate(cdp, 'window.__rapidArchitectureRestored !== null'), 2_000, 'frame after rapid Architecture dismissal');
+  assert.equal(await evaluate(cdp, 'window.__rapidArchitectureRestored'), true, 'Rapid Architecture dismissal lost focus');
+  await assertArchitectureClosed(cdp, trigger.previousOverflow);
+
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await cdp.send('Input.dispatchMouseEvent', { type, x: trigger.x, y: trigger.y, button: 'left', clickCount: 1 });
+  }
+  await assertArchitectureOpen(cdp);
+  await pressDialogKey(cdp, 'Escape', 27);
+  await assertArchitectureClosed(cdp, trigger.previousOverflow);
 }
 
 async function setRange(cdp, id, value) {
@@ -540,7 +585,7 @@ async function run() {
   if (!existingPort) {
     const server = startProcess(process.execPath, ['dist/server.js'], {
       cwd: process.cwd(),
-      env: { ...process.env, NODE_ENV: 'production', PORT: String(appPort), BITBOARD_HOST: '127.0.0.1' },
+      env: { ...process.env, NODE_ENV: 'production', PORT: String(appPort), BITBOARD_HOST: '127.0.0.1', ENGINE_PATH: engineBinary },
     });
     let listening = false;
     server.stdout.on('data', chunk => { if (String(chunk).includes('Bitboard production listening')) listening = true; });

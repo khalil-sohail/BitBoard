@@ -1,14 +1,17 @@
 import { createServer } from 'node:http';
 import type { Socket } from 'node:net';
+import { basename, dirname } from 'node:path';
 import next from 'next';
 import { WebSocketServer } from 'ws';
+import { NON_TABLE_MIB } from './src/lib/engine-resources';
 import { EnginePoolManager } from './src/lib/engine-session';
-import { loadServerEnvironment, resolveRuntimeConfig, validateEngineResources } from './src/lib/server-config';
+import { loadRuntimeConfig, validateEngineResources } from './src/lib/server-config';
 
 async function main() {
   const dev = process.env.NODE_ENV === 'development';
-  loadServerEnvironment(process.cwd(), dev);
-  const { hostname, port, enginePath, bookPath, engineResources } = resolveRuntimeConfig(process.env, process.cwd());
+  // tsc emits this entry point in website/dist. ts-node runs it in website.
+  const dir = basename(__dirname) === 'dist' ? dirname(__dirname) : __dirname;
+  const { hostname, port, enginePath, bookPath, engineResources, debug } = loadRuntimeConfig(dir);
   validateEngineResources(enginePath, bookPath);
 
   const server = createServer();
@@ -17,8 +20,8 @@ async function main() {
     sockets.add(socket);
     socket.once('close', () => sockets.delete(socket));
   });
-  const app = next({ dev, hostname, port });
-  const pool = new EnginePoolManager({ enginePath, bookPath, resources: engineResources });
+  const app = next({ dir, dev, hostname, port });
+  const pool = new EnginePoolManager({ enginePath, bookPath, debug, resources: engineResources });
   const wsServer = new WebSocketServer({ noServer: true });
   let ready = false;
   let closing = false;
@@ -80,7 +83,8 @@ async function main() {
     if (closing) return;
     ready = true;
     console.log(`Bitboard ${dev ? 'development' : 'production'} listening on http://${hostname.includes(':') ? '[' + hostname + ']' : hostname}:${port}`);
-    console.log(`Engine: ${enginePath}\nOpening book: ${bookPath}`);
+    const { maxEngines, hashMiB, perEngineMiB, poolMiB } = engineResources;
+    console.log(`Managed engines: ${maxEngines}, Hash: ${hashMiB} MiB, fixed allowance: ${NON_TABLE_MIB} MiB/engine, calculated reservation: ${perEngineMiB} MiB/engine, calculated pool budget: ${poolMiB} MiB`);
   } catch (error) {
     await shutdown();
     throw error;

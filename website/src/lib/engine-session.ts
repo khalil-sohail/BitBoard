@@ -168,6 +168,7 @@ interface QueuedClient {
 }
 
 type EnginePoolOptions = {
+  debug?: boolean;
   startupTimeoutMs?: number;
   enginePath?: string;
   bookPath?: string;
@@ -196,6 +197,7 @@ export class EnginePoolManager {
   private active = new Map<string, EngineSession>();
   private waitQueue: QueuedClient[] = [];
   private readonly resources: ReturnType<typeof engineResourcePolicy>;
+  private readonly debug: boolean;
   private readonly startupTimeoutMs: number;
   private enginePathOverride?: string;
   private bookPath?: string;
@@ -211,6 +213,7 @@ export class EnginePoolManager {
     this.resources = options.resources ?? engineResourcePolicy({
       BITBOARD_ENGINE_COUNT: options.maxConcurrent?.toString(),
     });
+    this.debug = options.debug ?? (process.env.DEBUG === 'true');
     this.startupTimeoutMs = options.startupTimeoutMs ?? STARTUP_TIMEOUT_MS;
     this.enginePathOverride = options.enginePath;
     this.bookPath = options.bookPath;
@@ -456,8 +459,10 @@ export class EnginePoolManager {
           const trimmed = line.trim();
           if (!trimmed) continue;
 
-          if (process.env.DEBUG === 'true') {
-            console.log(`[Engine ${id}] ${trimmed}`);
+          if (this.debug) {
+            // The native book-load diagnostic can include the configured path.
+            const detail = this.bookPath ? trimmed.replace(this.bookPath, '<opening book>') : trimmed;
+            console.log(`[Engine ${id}] ${detail}`);
           }
           if (this.active.get(id) !== session) continue;
           this.updateActivity(id);
@@ -534,7 +539,7 @@ export class EnginePoolManager {
     const parsedInfo = parseUciInfo(trimmed);
     if (parsedInfo && parsedInfo.depth) {
       if (session.activeSearch.searchLimit.mode === 'depth' && parsedInfo.depth > session.activeSearch.searchLimit.depth) {
-        if (process.env.DEBUG === 'true' || process.env.NODE_ENV === 'development') {
+        if (this.debug || process.env.NODE_ENV === 'development') {
           console.warn('[engine-search-diagnostic]', {
             requestId: session.activeSearch.requestId,
             purpose: session.activeSearch.purpose,
@@ -1276,7 +1281,7 @@ export class EnginePoolManager {
     }));
     this.armSearchWatchdog(session, operation.requestId, operation.searchLimit, []);
     writeUciCommand(session.process.stdin, goCommand);
-    if (process.env.DEBUG === 'true' || process.env.NODE_ENV === 'development') {
+    if (this.debug || process.env.NODE_ENV === 'development') {
       console.log('[engine-search-diagnostic]', {
         requestId: operation.requestId,
         sessionId: session.id,

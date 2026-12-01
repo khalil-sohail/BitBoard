@@ -1,18 +1,20 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { resetEnv, updateInitialEnv } from '@next/env';
-import { loadServerEnvironment, resolveRuntimeConfig, validateEngineResources } from './server-config';
+import { mock } from 'node:test';
+import { loadRuntimeConfig, resolveRuntimeConfig, validateEngineResources } from './server-config';
 
 const dir = '/project/website';
 assert.deepEqual(resolveRuntimeConfig({}, dir), {
+  debug: false,
   engineResources: { hashMiB: 32, maxEngines: 2, poolMiB: 320, perEngineMiB: 160 },
   hostname: '127.0.0.1', port: 3000,
   enginePath: '/project/engine/chess-engine', bookPath: '/project/engine/openings/performance.bin',
 });
 const overrides = { BITBOARD_HOST: '::1', PORT: '3100', ENGINE_PATH: '../other', BOOK_PATH: 'custom.bin' };
 assert.deepEqual(resolveRuntimeConfig(overrides, dir), {
+  debug: false,
   engineResources: { hashMiB: 32, maxEngines: 2, poolMiB: 320, perEngineMiB: 160 },
   hostname: '::1', port: 3100, enginePath: '/project/other', bookPath: dir + '/custom.bin',
 });
@@ -24,18 +26,21 @@ assert.throws(() => validateEngineResources(dir + '/absent', ''), /Engine execut
 assert.throws(() => validateEngineResources(process.execPath, dir + '/absent'), /Opening book unavailable/);
 
 const policy = (env: Record<string, string>) => resolveRuntimeConfig(env, dir).engineResources;
-assert.deepEqual(policy({ BITBOARD_HASH_MIB: '64', BITBOARD_ENGINE_COUNT: '4', BITBOARD_ENGINE_POOL_MIB: '768' }),
-  { hashMiB: 64, maxEngines: 4, poolMiB: 768, perEngineMiB: 192 });
-assert.equal(policy({ BITBOARD_HASH_MIB: '1', BITBOARD_ENGINE_COUNT: '1', BITBOARD_ENGINE_POOL_MIB: '129' }).perEngineMiB, 129);
-for (const name of ['BITBOARD_HASH_MIB', 'BITBOARD_ENGINE_COUNT', 'BITBOARD_ENGINE_POOL_MIB']) {
+for (let hashMiB = 1; hashMiB <= 64; hashMiB++) {
+  for (let maxEngines = 1; maxEngines <= 4; maxEngines++) {
+    const perEngineMiB = hashMiB + 128;
+    assert.deepEqual(policy({ BITBOARD_HASH_MIB: String(hashMiB), BITBOARD_ENGINE_COUNT: String(maxEngines) }),
+      { hashMiB, maxEngines, perEngineMiB, poolMiB: perEngineMiB * maxEngines });
+  }
+}
+for (const name of ['BITBOARD_HASH_MIB', 'BITBOARD_ENGINE_COUNT']) {
   for (const value of ['', ' ', ' 1', 'x', '0', '-1', '2.5', '1e2', 'NaN', 'Infinity', '9007199254740992']) {
     assert.throws(() => policy({ [name]: value }), new RegExp(name));
   }
 }
-for (const [name, value] of [['BITBOARD_HASH_MIB', '65'], ['BITBOARD_ENGINE_COUNT', '5'], ['BITBOARD_ENGINE_POOL_MIB', '769']]) {
+for (const [name, value] of [['BITBOARD_HASH_MIB', '65'], ['BITBOARD_ENGINE_COUNT', '5']]) {
   assert.throws(() => policy({ [name]: value }), new RegExp(name));
 }
-assert.throws(() => policy({ BITBOARD_ENGINE_POOL_MIB: '319' }), /must cover/);
 
 const bookDir = mkdtempSync(join(tmpdir(), 'bitboard-book-'));
 try {
@@ -51,89 +56,46 @@ try {
   rmSync(bookDir, { recursive: true, force: true });
 }
 
-function loadedFilesFor(
-  files: Record<string, string>,
-  devMode: boolean,
-  env: Record<string, string | undefined> = {},
-): string[] {
-  const dir = mkdtempSync(join(tmpdir(), 'bitboard-env-'));
-  const managedKeys = [
-    'PORT',
-    'BITBOARD_HOST',
-    'NODE_ENV',
-    '__NEXT_PROCESSED_ENV',
-  ];
-  const originalEnv = new Map(managedKeys.map((key) => [key, process.env[key]]));
-
-  try {
-    for (const [file, contents] of Object.entries(files)) {
-      writeFileSync(join(dir, file), contents);
-    }
-
-    for (const key of managedKeys) {
-      delete process.env[key];
-    }
-
-    Object.assign(process.env, {
-      NODE_ENV: devMode ? 'development' : 'production',
-      ...env,
-    });
-    updateInitialEnv({
-      PORT: process.env.PORT,
-      BITBOARD_HOST: process.env.BITBOARD_HOST,
-      NODE_ENV: process.env.NODE_ENV,
-      __NEXT_PROCESSED_ENV: undefined,
-    });
-
-    return loadServerEnvironment(dir, devMode, true).loadedFiles;
-  } finally {
-    resetEnv();
-    for (const key of managedKeys) {
-      const value = originalEnv.get(key);
-      if (value === undefined) {
-        delete process.env[key];
-      } else {
-        process.env[key] = value;
-      }
-    }
-    rmSync(dir, { recursive: true, force: true });
+const root = mkdtempSync(join(tmpdir(), 'bitboard-env-'));
+try {
+  const website = join(root, 'website');
+  mkdirSync(website);
+  assert.deepEqual(loadRuntimeConfig(website, {}), resolveRuntimeConfig({}, website));
+  writeFileSync(join(root, '.env'), [
+    'PORT=5100 # local port',
+    'ENGINE_PATH="../custom engine"',
+    'DEBUG=true',
+    'BITBOARD_ENGINE_COUNT=3',
+    'BITBOARD_HASH_MIB=8',
+  ].join('\n'));
+  for (const mode of ['development', 'production']) {
+    writeFileSync(join(website, `.env.${mode}.local`), 'BITBOARD_HASH_MIB=64');
+    const config = loadRuntimeConfig(website, { NODE_ENV: mode });
+    assert.equal(config.port, 5100);
+    assert.equal(config.enginePath, join(root, 'custom engine'));
+    assert.equal(config.debug, true);
+    assert.deepEqual(config.engineResources, { hashMiB: 8, maxEngines: 3, perEngineMiB: 136, poolMiB: 408 });
   }
+  assert.equal(loadRuntimeConfig(website, { PORT: '5101' }).port, 5101);
+  assert.throws(() => loadRuntimeConfig(website, { PORT: '' }), /PORT/);
+  assert.equal(loadRuntimeConfig(website, { BITBOARD_ENGINE_COUNT: '4' }).engineResources.poolMiB, 544);
+  assert.throws(() => loadRuntimeConfig(website, { DEBUG: 'yes' }), /DEBUG/);
+
+  const warn = mock.method(console, 'warn', () => {});
+  try {
+    assert.equal(loadRuntimeConfig(website, {}).engineResources.poolMiB, 408);
+    assert.equal(warn.mock.callCount(), 0);
+    assert.equal(loadRuntimeConfig(website, { BITBOARD_ENGINE_POOL_MIB: '1' }).engineResources.poolMiB, 408);
+    writeFileSync(join(root, '.env'), 'BITBOARD_ENGINE_POOL_MIB=obsolete-probe');
+    assert.equal(loadRuntimeConfig(website, {}).engineResources.poolMiB, 320);
+    assert.equal(warn.mock.callCount(), 2);
+    for (const call of warn.mock.calls) {
+      assert.deepEqual(call.arguments, ['BITBOARD_ENGINE_POOL_MIB is obsolete and ignored. The server calculates the pool budget automatically.']);
+    }
+  } finally {
+    warn.mock.restore();
+  }
+} finally {
+  rmSync(root, { recursive: true, force: true });
 }
-
-function testLoadingBehavior(): void {
-  assert.deepEqual(
-    loadedFilesFor({
-      '.env': 'PORT=5100\n',
-      '.env.development': 'PORT=5101\n',
-    }, true),
-    ['.env.development', '.env'],
-  );
-
-  assert.deepEqual(
-    loadedFilesFor({
-      '.env': 'PORT=5100\n',
-      '.env.production': 'PORT=5102\n',
-    }, false),
-    ['.env.production', '.env'],
-  );
-
-  assert.deepEqual(
-    loadedFilesFor({
-      '.env': 'PORT=5100\n',
-    }, true),
-    ['.env'],
-  );
-
-  assert.deepEqual(
-    loadedFilesFor({
-      '.env': 'PORT=5100\n',
-      '.env.local': 'PORT=5101\n',
-      '.env.development': 'PORT=5102\n',
-      '.env.development.local': 'PORT=5103\n',
-    }, true),
-    ['.env.development.local', '.env.local', '.env.development', '.env'],
-  );
-}
-
-testLoadingBehavior();
 console.log('server-config tests passed');

@@ -321,8 +321,7 @@ class StartingChild extends EventEmitter {
   ready() { this.stdout.write('option name Hash type spin default 1 min 1 max 1\nuciok\nreadyok\n'); }
 }
 
-async function testProcessReservations(): Promise<void> {
-  const resources = engineResourcePolicy({ BITBOARD_HASH_MIB: '1', BITBOARD_ENGINE_COUNT: '2', BITBOARD_ENGINE_POOL_MIB: '258' });
+async function testProcessReservations(resources: ReturnType<typeof engineResourcePolicy>): Promise<void> {
   const children: StartingChild[] = [];
   const reservationsAtSpawn: number[] = [];
   const pool = new EnginePoolManager({
@@ -420,7 +419,10 @@ async function testFailedNativeInitializationReaped(): Promise<void> {
 
 async function run(): Promise<void> {
   await testFailedNativeInitializationReaped();
-  await testProcessReservations();
+  const resources = engineResourcePolicy({ BITBOARD_HASH_MIB: '1', BITBOARD_ENGINE_COUNT: '2' });
+  await testProcessReservations(resources);
+  // Leave a slot free so the same lifecycle assertions exercise the MiB limit independently.
+  await testProcessReservations({ ...resources, maxEngines: 3 });
   await testStartupFailures();
   await testServerShutdownDrainsWaitersBeforeEngines();
   await testDisconnectWhileQueued();
