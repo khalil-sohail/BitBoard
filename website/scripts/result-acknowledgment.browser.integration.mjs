@@ -1,6 +1,8 @@
+import { exerciseQueuedRecovery, managedChild } from './queued-recovery.browser.mjs';
 import { exerciseGameState, terminalFixtureBook } from './game-state.browser.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,13 +14,15 @@ const { Chess } = require('chess.js');
 const existingPort = process.env.BITBOARD_TEST_PORT;
 const appPort = existingPort ? Number(existingPort) : 31_000 + (process.pid % 1_000);
 assert.ok(Number.isInteger(appPort) && appPort > 0 && appPort < 65536);
+const runtime = process.argv.find(arg => /^--runtime=(dev|prod)$/.test(arg))?.split('=')[1];
+let ownedServer;
 let debugPort;
 const appUrl = `http://127.0.0.1:${appPort}/`;
 const chromeBinary = process.env.CHROME_BIN || ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/opt/google/chrome/chrome'].find(existsSync);
 const children = [];
 const engineBinary = join(process.cwd(), '../engine/chess-engine');
 
-if (!existingPort && !existsSync('.next/BUILD_ID')) throw new Error('Run npm run build before the browser integration test.');
+if (!runtime && !existingPort && !existsSync('.next/BUILD_ID')) throw new Error('Run npm run build before the browser integration test.');
 if (!existsSync(engineBinary)) throw new Error('Build engine/chess-engine before the browser integration test.');
 if (!chromeBinary || !existsSync(chromeBinary)) throw new Error(`Chrome was not found at ${chromeBinary}. Set CHROME_BIN to override.`);
 
@@ -593,12 +597,14 @@ async function run() {
       fixtureEnvironment.BOOK_PATH = join(profileDir, 'terminal-book.bin');
       writeFileSync(fixtureEnvironment.BOOK_PATH, terminalFixtureBook());
     }
-    const server = startProcess(process.execPath, ['dist/server.js'], {
+    const server = startProcess(runtime ? 'make' : process.execPath, runtime ? ['-C', '..', runtime] : ['dist/server.js'], {
+      detached: Boolean(runtime),
       cwd: process.cwd(),
-      env: { ...process.env, NODE_ENV: 'production', PORT: String(appPort), BITBOARD_HOST: '127.0.0.1', ENGINE_PATH: engineBinary, ...fixtureEnvironment },
+      env: { ...process.env, NODE_ENV: 'production', PORT: String(appPort), BITBOARD_HOST: '127.0.0.1', ENGINE_PATH: engineBinary, BITBOARD_ENGINE_COUNT: '1', ...fixtureEnvironment },
     });
+    ownedServer = server;
     let listening = false;
-    server.stdout.on('data', chunk => { if (String(chunk).includes('Bitboard production listening')) listening = true; });
+    server.stdout.on('data', chunk => { if (String(chunk).includes(`Bitboard ${runtime === 'dev' ? 'development' : 'production'} listening`)) listening = true; });
     await waitUntil(() => {
       if (server.exitCode !== null || server.signalCode) throw new Error('Test application exited before listening');
       return listening;
@@ -631,6 +637,21 @@ async function run() {
   await waitUntil(() => messages(cdp, 'received', 'ready').length > 0, 30_000, 'hydrated page and ready engine');
   await waitUntil(() => evaluate(cdp, `document.body?.innerText.includes('Fair Play') ?? false`), 10_000, 'application page');
   const testGameState = () => exerciseGameState(cdp, { evaluate, clickButton, move, setRange, setTextArea, waitUntil, messages, fairClockState, clockSeconds }, process.argv.includes('--book-fixture'));
+  const testQueue = () => exerciseQueuedRecovery(cdp, {
+    appUrl, evaluate, clickButton, move, setTextArea, setRange, clickAnalysisLineCount,
+    fairClockState, waitUntil, messages, exerciseFullscreen,
+    saveEvidence: runtime && (async () => {
+      const shot = await cdp.send('Page.captureScreenshot', {format: 'png', captureBeyondViewport: false});
+      writeFileSync(join(tmpdir(), `bitboard-h04-${runtime}-queued.png`), Buffer.from(shot.data, 'base64'));
+    }),
+    terminateChild: ownedServer && process.platform === 'linux'
+      ? () => process.kill(managedChild(ownedServer, engineBinary), 'SIGTERM') : null,
+  });
+  if (process.argv.includes('--recovery-queue')) {
+    await testQueue();
+    if (process.argv.includes('--game-state-only')) await testGameState();
+    await cdp.send('Page.close'); return;
+  }
   if (process.argv.includes('--game-state-only') || process.argv.includes('--book-fixture')) {
     await testGameState();
     await cdp.send('Page.close');
@@ -734,6 +755,8 @@ async function run() {
   await clickButton(cdp, 'Set up');
   await setRange(cdp, 'analysis-setup-depth', 2);
   await clickButton(cdp, 'Load & Analyze');
+  await waitUntil(() => messages(cdp, 'sent', 'analyze').some(frame => frame.message.purpose === 'analysis'),
+    15_000, 'first synchronized Analysis request');
   await assertCurrentAnalysisSnapshot(cdp);
   const acknowledgmentsBeforeAnalysisMove = messages(cdp, 'sent', 'resultAck').length;
   const analysisRequestsBeforeMove = messages(cdp, 'sent', 'analyze').filter(frame => frame.message.purpose === 'analysis').length;
@@ -819,24 +842,42 @@ async function run() {
   assert.equal(await evaluate(cdp, `document.body.innerText.includes('wins on Time')`), true, 'Timeout result was not presented');
 
   assert.equal(counters.staleApplicationAckCount, 0);
+  const establishedCounters = { ...counters };
   await testGameState();
+  if (ownedServer) await testQueue();
   await cdp.send('Page.close');
   console.log(JSON.stringify({
     status: 'passed',
     trainingResultAckCount,
     analysisResultAckCount,
     delayedModeSwitchResultAckCount: acknowledgmentsAtModeSwitch,
-    ...counters,
+    ...establishedCounters,
   }));
 }
 
 try {
   await run();
+  if (runtime && ownedServer && process.platform === 'linux') {
+    const socket = new WebSocket(appUrl.replace('http:', 'ws:') + 'api/engine');
+    const seen = [];
+    socket.on('message', raw => seen.push(JSON.parse(raw).type));
+    await waitUntil(() => seen.includes('ready'), 10_000, 'shutdown fixture assigned a native process');
+    const child = managedChild(ownedServer, engineBinary);
+    const serverPid = Number(readFileSync(`/proc/${child}/status`, 'utf8').match(/^PPid:\s+(\d+)/m)[1]);
+    const exited = once(ownedServer, 'exit');
+    const closed = once(socket, 'close');
+    process.kill(serverPid, 'SIGTERM');
+    await closed;
+    assert.deepEqual(await exited, [0, null]);
+    assert.equal(existsSync(`/proc/${child}`), false);
+    console.log(`make ${runtime} shut down with one active engine; socket closed, child reaped, exit 0`);
+  }
 } finally {
   await Promise.all(children.reverse().map(child => new Promise(resolve => {
     if (child.exitCode !== null || child.signalCode) { resolve(); return; }
     child.once('exit', resolve);
-    child.kill('SIGTERM');
+    if (runtime && child === ownedServer) process.kill(-child.pid, 'SIGTERM');
+    else child.kill('SIGTERM');
   })));
   rmSync(profileDir, { recursive: true, force: true, maxRetries: 3 });
 }

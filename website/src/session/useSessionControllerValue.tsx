@@ -57,7 +57,6 @@ const DEFAULT_TC = TIME_CONTROLS[2];
 // ── Component ─────────────────────────────────────────────────────────────────
 
 export function useSessionControllerValue() {
-  const { status, engineInfo, bestMoveResult, terminalCompletion, queuePosition, searchRetryCount, waitingForSessionReady, searchStartedRequestId, searchStartedPositionKey, clockStopSignal, sendMove, newGame, startAnalysis, stopEngine, releaseSession, ownsOpponentReceipt, acknowledgeAppliedEngineMove, setEngineOption } = useEngine();
   const { game, fen, moveHistory, initialFen, makeMove, resetGame, undoMove, loadFen, exportPgn, loadPgn, turn } = useChessGame();
   const { grades, evalGraphData, recordPositionEval, setMoveGrade, resetGrades, truncateReviews } = useMoveReview();
 
@@ -84,10 +83,15 @@ export function useSessionControllerValue() {
   const [trainingState, dispatchTraining] = useReducer(trainingReducer, initialTrainingState);
   const [latestTrainingReviewInfo, setLatestTrainingReviewInfo] = useState<EngineInfo | null>(null);
   const setupTriggerRef = useRef<HTMLElement | null>(null);
-  const appliedOwnBookRef = useRef<boolean | null>(null);
   const lastClockSearchPositionRef = useRef<string | null>(null);
   const appliedBestMoveRequestRef = useRef<number | null>(null);
 
+  const displayedPly = gameMode === 'analysis' ? analysisCursorPly ?? moveHistory.length : moveHistory.length;
+  const analysisPositionFen = positionAtPly(initialFen, moveHistory, displayedPly);
+  const restore = useCallback(() => ({
+    ...enginePosition(initialFen, moveHistory, displayedPly), positionFen: analysisPositionFen, ownBook,
+  }), [analysisPositionFen, displayedPly, initialFen, moveHistory, ownBook]);
+  const { phase, readySocket, reconnect, status, engineInfo, bestMoveResult, terminalCompletion, queuePosition, searchRetryCount, waitingForSessionReady, searchStartedRequestId, searchStartedPositionKey, clockStopSignal, sendMove, newGame, startAnalysis, stopEngine, releaseSession, ownsOpponentReceipt, acknowledgeAppliedEngineMove } = useEngine(restore, gameStatus === 'active');
   useEffect(() => {
     if (typeof window === 'undefined') return;
     queueMicrotask(() => {
@@ -127,20 +131,18 @@ export function useSessionControllerValue() {
     whiteIncMs:     timeControl.incMs,
     blackIncMs:     timeControl.incMs,
     onTimeout:      handleTimeout,
+    readyForPlay:   readySocket,
   }, game);
 
   const nextReviewIdRef = useRef(1);
   const pendingMoveReviewRef = useRef<PendingMoveReview | null>(null);
 
   const engineColor: PlayerColor = playerColor === 'w' ? 'b' : 'w';
-  const displayedPly = isAnalysis ? analysisCursorPly ?? moveHistory.length : moveHistory.length;
-  const analysisPositionFen = positionAtPly(initialFen, moveHistory, displayedPly);
   const displayedGame = useMemo(() => analysisCursorPly !== null && isAnalysis
     ? new Chess(analysisPositionFen) : game, [analysisCursorPly, analysisPositionFen, game, isAnalysis]);
   const termination = useMemo(() => boardTermination(displayedGame, moveHistory, displayedPly),
     [displayedGame, moveHistory, displayedPly]);
-  const sessionUnavailable = waitingForSessionReady || status === 'connecting' || status === 'queued' ||
-    status === 'disconnected' || status === 'session_expired' || status === 'error';
+  const sessionUnavailable = waitingForSessionReady || status === 'error';
 
   const engineAutoEnabled = !isAnalysis;
 
@@ -189,54 +191,21 @@ export function useSessionControllerValue() {
     return startAnalysis(rootFen, position, undefined, policy.multiPv, purpose, policy.limit, policy.source, gameMode);
   }, [displayedPly, gameMode, initialFen, moveHistory, multiPv, resolvePolicy, startAnalysis]);
 
+  const stopClockForEngineSignal = clock.stopClock;
   useEffect(() => {
-    if (
-      status === 'connecting' ||
-      status === 'queued' ||
-      status === 'disconnected' ||
-      status === 'session_expired' ||
-      status === 'error'
-    ) {
-      appliedOwnBookRef.current = null;
-    }
-  }, [status]);
-
-  useEffect(() => {
-    if (!hasTC) return;
-    if (
-      status === 'queued' ||
-      status === 'disconnected' ||
-      status === 'session_expired' ||
-      status === 'error'
-    ) {
-      clock.stopClock();
+    if (sessionUnavailable) {
       lastClockSearchPositionRef.current = null;
+      if (pendingMoveReviewRef.current) pendingMoveReviewRef.current.resultRequestId = null;
+      dispatchAnalysisDisplay({ type: 'CLEAR' });
+      stopClockForEngineSignal();
     }
-  }, [clock, hasTC, status]);
-
-  useEffect(() => {
-    if (status !== 'idle') return;
-    if (appliedOwnBookRef.current === ownBook) return;
-    setEngineOption('OwnBook', ownBook);
-    appliedOwnBookRef.current = ownBook;
-  }, [ownBook, setEngineOption, status]);
-
-  const handleOwnBookChange = useCallback((enabled: boolean) => {
-    setOwnBook(enabled);
-    if (status === 'idle') {
-      setEngineOption('OwnBook', enabled);
-      appliedOwnBookRef.current = enabled;
-    } else {
-      appliedOwnBookRef.current = null;
-    }
-  }, [setEngineOption, status]);
+  }, [stopClockForEngineSignal, sessionUnavailable]);
 
   // ── Effective game-over (board or resign) ────────────────────────────────
   const effectiveGameOver = !isAnalysis && ((isGameActive && termination !== null) || gameStatus === 'completed');
   const playerClockActiveSide = clock.activeSide;
   const playerClockIsRunning = clock.isRunning;
   const startPlayerClock = clock.startClock;
-  const stopClockForEngineSignal = clock.stopClock;
 
   // The player owns the initial/reconnected turn only after the engine session
   // is ready. Engine turns remain search-owned and start on search-started.
@@ -271,16 +240,12 @@ export function useSessionControllerValue() {
 
   useEffect(() => {
     if (!isTraining || gameStatus !== 'active') return;
-    if (status === 'disconnected' || status === 'session_expired') {
-      pendingMoveReviewRef.current = null;
+    if (sessionUnavailable) {
       dispatchTraining({ type: 'DISCONNECTED' });
-    } else if (status === 'error') {
-      pendingMoveReviewRef.current = null;
-      dispatchTraining({ type: 'ENGINE_FAILED', message: 'Engine connection failed' });
     } else if (status === 'idle' && trainingState.status === 'connection-lost') {
       dispatchTraining({ type: 'RECONNECTED', turn });
     }
-  }, [gameStatus, isTraining, status, trainingState.status, turn]);
+  }, [gameStatus, isTraining, sessionUnavailable, status, trainingState.status, turn]);
 
   useEffect(() => {
     if (!effectiveGameOver) return;
@@ -456,11 +421,11 @@ export function useSessionControllerValue() {
     if (!pendingReview) return;
     if (gameMode !== 'training' || gameStatus !== 'active') return;
     if (trainingState.status !== 'reviewing-player-move') return;
-    if (status !== 'idle' || fen !== pendingReview.resultFen) return;
+    if (waitingForSessionReady || status !== 'idle' || fen !== pendingReview.resultFen) return;
     if (pendingReview.resultRequestId !== null) return;
 
     pendingReview.resultRequestId = startResolvedAnalysis(fen, 'training-result-review');
-  }, [fen, gameMode, gameStatus, maxDepth, multiPv, startResolvedAnalysis, status, trainingState.status]);
+  }, [fen, gameMode, gameStatus, maxDepth, multiPv, startResolvedAnalysis, status, trainingState.status, waitingForSessionReady]);
 
   useEffect(() => {
     const pendingReview = pendingMoveReviewRef.current;
@@ -619,7 +584,7 @@ export function useSessionControllerValue() {
   }, [bestMoveResult]);
 
   useEffect(() => {
-    if (!engineAutoEnabled || turn !== engineColor || status !== 'error') return;
+    if (phase !== 'ready' || !engineAutoEnabled || turn !== engineColor || status !== 'error') return;
     clock.stopClock();
     queueMicrotask(() => {
       if (gameMode === 'fair') {
@@ -627,7 +592,7 @@ export function useSessionControllerValue() {
       }
       setGameStatus('completed');
     });
-  }, [clock, engineAutoEnabled, engineColor, gameMode, status, turn]);
+  }, [clock, engineAutoEnabled, engineColor, gameMode, phase, status, turn]);
 
   // ── Global Game Over Watcher (Teardown) ──────────────────────────────────
   useEffect(() => {
@@ -639,7 +604,7 @@ export function useSessionControllerValue() {
 
   // ── User move handler ────────────────────────────────────────────────────
   const handleUserMove = (move: { from: string; to: string; promotion?: string }) => {
-    if (!isAnalysis && (sessionUnavailable || (!isTraining && status !== 'idle'))) return false;
+    if (!isAnalysis && (!readySocket() || sessionUnavailable || (!isTraining && status !== 'idle'))) return false;
     const completingPromotion = trainingState.status === 'promotion-pending' && move.promotion &&
       move.from === trainingState.promotion.from && move.to === trainingState.promotion.to;
     if (isTraining && !canPlayerMove(trainingState) && !completingPromotion) return false;
@@ -793,6 +758,7 @@ export function useSessionControllerValue() {
   const handleModeChange = (newMode: GameMode) => {
     setIsSetupOpen(false);
     stopEngine();
+    releaseSession();
     if (gameMode === 'training') {
       dispatchTraining({ type: 'RESET_REQUESTED', reason: 'mode-switch', playerColor });
     }
@@ -870,6 +836,7 @@ export function useSessionControllerValue() {
   }, [stopEngine]);
   const flipBoard = useCallback(() => setOrientation(value => value === 'w' ? 'b' : 'w'), []);
   function beginAnalysis(source: AnalysisSourceKind) {
+    newGame();
     dispatchAnalysisDisplay({ type: 'CLEAR' });
     setAnalysisSource(source);
     setAnalysisCursorPly(null);
@@ -883,7 +850,6 @@ export function useSessionControllerValue() {
 
   const startAnalysisFromDefault = () => {
     resetGame();
-    newGame();
     beginAnalysis('default');
     return true;
   };
@@ -967,6 +933,9 @@ export function useSessionControllerValue() {
       onPromotionCancelled: handlePromotionCancelled,
     },
     engine: {
+      phase,
+      retry: reconnect,
+      leave: () => { handleModeChange(gameMode); openSetup(); },
       status,
       queuePosition,
       displayInfo: displayEngineInfo,
@@ -995,7 +964,7 @@ export function useSessionControllerValue() {
       changeDifficulty: setDifficulty,
       changeMaxDepth: setMaxDepth,
       changeMultiPv: setMultiPv,
-      changeOwnBook: handleOwnBookChange,
+      changeOwnBook: setOwnBook,
       changeTrainingPonder: handleTrainingPonderChange,
     },
     fairPlay: {
@@ -1029,7 +998,7 @@ export function useSessionControllerValue() {
       positionTurn: analysisPositionFen.split(/\s+/)[1] === 'b' ? 'b' as const : 'w' as const,
       snapshot: currentAnalysisSnapshot,
       displayInfo: currentAnalysisSnapshot && normalizedInfo?.requestId === currentAnalysisSnapshot.requestId && normalizedInfo.rootFen === analysisPositionFen ? normalizedInfo : null,
-      controlsUnavailable: status === 'connecting' || status === 'queued' || status === 'disconnected' || status === 'session_expired' || status === 'error',
+      controlsUnavailable: false, // Analysis settings express local intent, including while queued.
       cursorPly: analysisCursorPly ?? moveHistory.length,
       historyLength: moveHistory.length,
       navigate: navigateAnalysis,

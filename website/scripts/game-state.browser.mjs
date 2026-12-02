@@ -36,7 +36,11 @@ export async function exerciseGameState(cdp, {
   const flip = () => click('Flip board');
   const hold = (purpose, type = 'bestmove') => ui(`window.hold = ${JSON.stringify({ purpose, type })}`);
   const flush = () => ui('window.hold = null; window.delayed.splice(0).forEach(deliver => deliver())');
-  const disconnect = () => ui('window.engineSocket.close()');
+  const disconnect = () => ui('window.holdRestore = true; window.engineSocket.close()');
+  const resume = async () => {
+    await until(() => ui('typeof window.pendingRestore === "function"'), 'replacement confirmed the position');
+    await ui('window.holdRestore = false; window.pendingRestore(); window.pendingRestore = null');
+  };
   const waitHeld = () => until(() => ui('window.delayed.length > 0'), 'held correlated engine response');
   const ackCount = () => frames('sent', 'resultAck').length;
   const clock = async label => (await fairClockState(cdp)).clocks.find(c => c.label.startsWith(label));
@@ -61,6 +65,19 @@ export async function exerciseGameState(cdp, {
       send(data) {
         if (this === window.engineSocket) {
           const msg = JSON.parse(data);
+          if (msg.type === 'resultAck' && window.interruptAck) {
+            window.appliedReceipt = msg;
+            if (window.interruptAck === 'after-accept') {
+              window.holdApplied = true;
+              window.interruptAck = null;
+              return super.send(data);
+            }
+            if (window.interruptAck === 'after-send') super.send(data);
+            window.interruptAck = null;
+            window.holdRestore = true;
+            this.close();
+            return;
+          }
           if (msg.purpose) window.requests.set(msg.requestId, msg.purpose);
         }
         return super.send(data);
@@ -71,7 +88,17 @@ export async function exerciseGameState(cdp, {
           const msg = JSON.parse(e.data);
           const purpose = window.requests.get(msg.requestId);
           const deliver = () => listener.call(this, e);
+          if (msg.type === 'move-applied' && window.holdApplied) {
+            window.holdApplied = false;
+            window.retiredApplied = deliver;
+            window.holdRestore = true;
+            this.close();
+            return;
+          }
+          if (msg.type === 'position-ready' && window.holdRestore) { window.pendingRestore = deliver; return; }
           if (msg.type === 'info' || msg.type === 'bestmove') {
+            if (purpose === 'analysis' && msg.type === 'info') window.lastAnalysisInfo = deliver;
+            if (purpose === 'training-result-review' && msg.type === 'bestmove') window.lastReview = deliver;
             if (purpose === 'training-hint' && msg.type === 'info') window.lastHintInfo = deliver;
             if (window.hold?.purpose === purpose && window.hold?.type === msg.type) {
               window.delayed.push(deliver);
@@ -143,6 +170,11 @@ export async function exerciseGameState(cdp, {
       const before = ackCount();
       for (const [i, [from, to]] of line.entries()) {
         await waitClock('You'); await play(from, to); await plies(2 * (i + 1));
+        if (i === 1 && result === 'Draw by Repetition') {
+          await disconnect(); await resume(); await waitClock('You');
+          assert.deepEqual(frames('sent','position').at(-1).moves, ['g1f3','g8f6','f3g1','f6g8']);
+          assert.equal(ackCount() - before, 2);
+        }
       }
       await until(() => textIncludes(result), result);
       assert.equal(ackCount() - before, line.length);
@@ -204,23 +236,73 @@ export async function exerciseGameState(cdp, {
       await disconnect();
       await until(() => textIncludes('Engine connection lost'), 'paused disconnected game');
       const local = new Chess(last.newFen).moves({ verbose: true })[0];
-      await ui('Date.now = window.realNow');
       const sessionStarts = frames('sent', 'newgame').length;
-      await stableClocks(async () => { await play(local.from, local.to); await flip(); }, 5200);
+      await stableClocks(async () => { await ui('window.testTime += 7500'); await play(local.from, local.to); await flip(); }, 5200);
       assert.equal(frames('sent', 'newgame').length, sessionStarts);
       assert.deepEqual(await history(), finalHistory);
       assert.equal(ackCount(), 2);
+      assert.equal(frames('received','position-ready').at(-1).positionFen, last.newFen);
+      assert.equal(frames('sent','position').at(-1).moves.length, finalHistory.length);
+      await resume(); await waitClock(human);
+      const recovered = await clock(human);
+      await ui('window.testTime += 2000');
+      await until(async () => clockSeconds((await clock(human)).value) === clockSeconds(recovered.value) - 2, 'player countdown after restore');
+      let currentFen = last.newFen;
+      for (const boundary of ['before-send','after-send','after-accept']) {
+        const n = (await history()).length, receipts = ackCount();
+        const board = new Chess(currentFen);
+        const next = board.moves({verbose:true}).find(m => m.piece === 'n') ?? board.moves({verbose:true})[0];
+        const engineMs = clockSeconds((await clock(engine)).value) * 1000;
+        await ui(`window.interruptAck = ${JSON.stringify(boundary)}; window.appliedReceipt = null`);
+        await play(next.from,next.to); await plies(n + 2);
+        await until(() => ui('window.appliedReceipt !== null'), boundary + ' interrupt');
+        const receipt = await ui('window.appliedReceipt');
+        board.move(next); assert.equal(receipt.oldFen,board.fen());
+        const response = frames('received','bestmove').find(m => m.requestId === receipt.requestId);
+        board.move(response.move); assert.equal(receipt.newFen,board.fen());
+        if (boundary === 'after-accept') {
+          await until(() => textIncludes('Recovery unsuccessful'), 'automatic retry budget exhausted');
+          await click('Retry connection');
+        }
+        await resume(); await waitClock(human); currentFen = board.fen();
+        assert.equal(frames('received','position-ready').at(-1).positionFen,currentFen);
+        assert.equal(frames('sent','position').at(-1).moves.length,n + 2);
+        assert.equal(ackCount() - receipts, Number(boundary !== 'before-send'));
+        assert.equal(clockSeconds((await clock(engine)).value) * 1000,engineMs + 1000);
+        if (boundary === 'after-accept') {
+          assert.equal(await ui('typeof window.retiredApplied'), 'function');
+          await ui('window.retiredApplied()'); assert.equal((await history()).length,n + 2);
+        }
+      }
+      await assertReplay();
     } else {
+      // Interrupt a Black player's actual opponent search before delivery.
+      const board = new Chess(last.newFen);
+      const next = board.moves({verbose:true})[0];
+      await hold('opponent'); await play(next.from,next.to); await waitHeld();
+      const before = await history(); const retired = frames('sent','move').at(-1);
+      await disconnect(); await until(() => textIncludes('Engine connection lost'), 'Black opponent interruption');
+      await stableClocks(flush); assert.deepEqual(await history(), before);
+      await hold('opponent'); await resume(); await waitHeld(); await waitClock(engine);
+      const resumedTime = clockSeconds((await clock(engine)).value);
+      await until(async () => clockSeconds((await clock(engine)).value) < resumedTime, 'real engine countdown after recovery');
+      await flush(); await plies(before.length + 1); await waitClock(human);
+      const replacement = frames('sent','move').at(-1);
+      assert.deepEqual(replacement.moves,retired.moves); assert.notEqual(replacement.requestId,retired.requestId);
+      assert.equal(ackCount(),3);
       await click('Resign'); await click('Confirm resign');
       await until(() => textIncludes('White wins by Resignation'), 'Black resignation');
       await stableClocks(flip);
       await startFair('White', 'New game');
       await plies(0); await waitClock('You, White');
       await hold('opponent'); await play('e2','e4'); await waitHeld();
-      await disconnect(); await until(() => textIncludes('Engine connection lost'), 'engine turn disconnect');
+      // Deliver bestmove to the hook, then close before its deferred application effect.
+      await ui('window.holdRestore = true; window.retiredResult = window.delayed[0]; window.delayed.shift()(); window.engineSocket.close()');
+      await until(() => textIncludes('Engine connection lost'), 'engine turn disconnect');
       await stableClocks(flush);
       assert.deepEqual(await history(), ['e4']);
-      assert.equal(ackCount(), 2);
+      assert.equal(ackCount(), 3);
+      await resume(); await plies(2); await waitClock('You, White'); await ui('window.retiredResult()'); await plies(2); await assertReplay();
     }
   }
 
@@ -264,14 +346,42 @@ export async function exerciseGameState(cdp, {
     assert.equal(ackCount(), opening + 2);
     await assertReplay();
     if (color === 'White') {
+      const gradeMarkers = () => ui("[...document.querySelectorAll('[data-live-history] [data-tone]')].map(e => e.textContent)");
+      // Wait for a real root evaluation so the following move has both sides of a review.
+      const previousFen = frames('sent','resultAck').at(-1).newFen;
+      await until(() => frames('received','search-started').some(m => m.positionFen === previousFen &&
+        frames('received','info').some(info => info.requestId === m.requestId)), 'root review before interruption');
+      const completedMarkers = await gradeMarkers();
       await hold('training-result-review');
       const board = new Chess(frames('sent','resultAck').at(-1).newFen);
       const next = board.moves({ verbose:true })[0];
       await play(next.from,next.to); await waitHeld();
       const record = await history();
+      await ui('window.retiredReview = window.lastReview; window.retiredHint = window.lastHintInfo');
       await disconnect(); await until(() => textIncludes('Engine unavailable'), 'review disconnect');
       await flush(); assert.deepEqual(await history(), record);
       assert.equal(ackCount(), 2);
+      const reviews = frames('sent','analyze').filter(m => m.purpose === 'training-result-review');
+      await resume(); await plies(record.length + 1);
+      const restarted = frames('sent','analyze').filter(m => m.purpose === 'training-result-review').at(-1);
+      assert.notEqual(restarted.requestId,reviews.at(-1).requestId);
+      assert.deepEqual(restarted.moves,reviews.at(-1).moves);
+      assert.equal(ackCount(),3);
+      assert.deepEqual((await gradeMarkers()).slice(0, completedMarkers.length), completedMarkers);
+      const beforeHint = await gradeMarkers();
+      assert.ok(beforeHint.length > 0, 'completed Training feedback');
+      await disconnect(); await resume();
+      await ui('window.retiredReview(); window.retiredHint()');
+      assert.deepEqual(await gradeMarkers(),beforeHint);
+      await until(() => ui("[...document.querySelectorAll('button')].some(b => b.textContent.includes('Request hint') && !b.disabled)"),'available hint control after recovery');
+      await click('Request hint'); await until(() => textIncludes('Next hint'),'hint after recovery');
+      await click('Undo last turn'); await plies(record.length - 1);
+    } else {
+      await hold('opponent'); const board = new Chess(frames('sent','resultAck').at(-1).newFen);
+      const next = board.moves({verbose:true})[0]; await play(next.from,next.to); await waitHeld();
+      const length = (await history()).length;
+      await disconnect(); await flush(); await resume(); await plies(length + 1);
+      assert.equal(ackCount(), opening + 3); await assertReplay();
     }
   }
 
@@ -334,14 +444,25 @@ export async function exerciseGameState(cdp, {
   await plies(1);
   assert.deepEqual(await history(), ['a8=R+']);
   await viewport(844,390);
+  await ui('window.retiredPV = window.lastAnalysisInfo');
   await disconnect();
   await until(() => ui("document.querySelector('[data-analysis-state]').dataset.analysisState === 'reconnecting'"), 'local Analysis after disconnect');
   await ui("document.querySelector('[aria-label=\"Go to starting position\"]').click()");
   assert.ok(await textIncludes('Ply 0 of 1') || await ui("document.querySelector('[aria-label=\"Go to starting position\"]').disabled"));
   assert.deepEqual(await history(), ['a8=R+']);
+  await resume();
+  await until(() => ui("document.querySelector('[data-analysis-state]').dataset.analysisSnapshotFen === '7k/P7/8/8/8/8/8/7K w - - 0 19'"),'latest historical selection restored');
+  const selectedRequest = await ui("document.querySelector('[data-analysis-state]').dataset.analysisRequestId");
+  await ui('window.retiredPV()');
+  assert.equal(await ui("document.querySelector('[data-analysis-state]').dataset.analysisRequestId"),selectedRequest);
+  await click('Stop analysis');
+  const count = frames('sent','analyze').length;
+  await disconnect(); await resume();
+  await until(() => ui("document.querySelector('[data-analysis-state]').dataset.analysisState === 'stopped'"),'stopped Analysis restored');
+  assert.equal(frames('sent','analyze').length,count);
   assert.equal(ackCount(),0);
   await assertReplay();
   cdp.socket.off('message',captureWarning);
   assert.deepEqual(clockWarnings,[]);
-  console.log('H03 Chrome passed both player colors, timed Flip, Training Undo, delayed delivery, disconnect, six PGNs and mobile promotion');
+  console.log('Chrome passed both colors, timed Flip and recovery, three interrupted application receipts, Training Undo and review recovery, six PGNs and mobile promotion');
 }

@@ -32,6 +32,12 @@ export function SessionControllerView() {
         terminal: session.analysis.termination, paused: session.analysis.paused, snapshot: session.analysis.snapshot,
       });
 
+  const recoveryMessage = {
+    released: '', ready: '', connecting: 'Connecting to engine…', queued: `Waiting for an engine · queue position ${engine.queuePosition ?? '…'}`,
+    initializing: 'Initializing engine…', synchronizing: 'Restoring position…',
+    reconnecting: 'Engine connection lost. Reconnecting…', unavailable: 'Recovery unsuccessful. Your position is preserved.',
+  }[engine.phase];
+
   return (
     <>
       <ProductAppShell
@@ -40,6 +46,13 @@ export function SessionControllerView() {
         sessionActive={lifecycle.isActive}
         sessionStatus={lifecycle.status}
         compactStatus={compactStatus}
+        connectionNotice={lifecycle.isActive && recoveryMessage && (
+          <section aria-label="Engine connection" className="flex shrink-0 flex-wrap items-center justify-center gap-x-4 gap-y-1 border-b border-white/10 bg-surface px-3 py-1.5 text-sm text-foreground">
+            <span>{recoveryMessage}</span>
+            {engine.phase === 'unavailable' && <button className="rounded border px-3 py-2 font-semibold" onClick={engine.retry}>Retry connection</button>}
+            <button className="rounded border px-3 py-2" onClick={engine.leave}>Return to setup</button>
+          </section>
+        )}
         evaluationBar={engine.showEvaluation ? (
           <EvalBar
             evaluation={(mode.isAnalysis ? session.analysis.snapshot?.lines[0]?.evaluation : engine.displayInfo?.pvs?.[0]?.evaluation) ?? null}

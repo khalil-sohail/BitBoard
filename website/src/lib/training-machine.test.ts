@@ -167,8 +167,8 @@ function testResetFlow(): void {
 function testConnectionAndErrorFlow(): void {
   const duringReview: TrainingState = { status: 'reviewing-player-move', playerColor: 'w', reviewId: 1 };
   const lost = trainingReducer(duringReview, { type: 'DISCONNECTED' });
-  assert.deepEqual(lost, { status: 'connection-lost', recoverTo: { status: 'waiting-player', playerColor: 'w' } });
-  assert.deepEqual(trainingReducer(lost, { type: 'RECONNECTED', turn: 'w' }), { status: 'waiting-player', playerColor: 'w' });
+  assert.deepEqual(lost, { status: 'connection-lost', recoverTo: duringReview });
+  assert.deepEqual(trainingReducer(lost, { type: 'RECONNECTED', turn: 'b' }), duringReview);
 
   const duringEngine: TrainingState = { status: 'waiting-engine-move', playerColor: 'b', requestId: 3 };
   const lostEngine = trainingReducer(duringEngine, { type: 'DISCONNECTED' });

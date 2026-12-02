@@ -14,6 +14,7 @@ interface ProductAppShellProps {
   onModeChange: (mode: GameMode) => void;
   sessionActive: boolean;
   board: ReactNode;
+  connectionNotice?: ReactNode;
   evaluationBar?: ReactNode;
   sidebar: ReactNode;
   sessionStatus: SessionLifecycleStatus;
@@ -38,6 +39,7 @@ export function ProductAppShell(props: ProductAppShellProps) {
       data-session-active={props.sessionActive}
     >
       <ProductHeader />
+      {props.connectionNotice}
       <SessionWorkspace
         mode={props.mode}
         onModeChange={props.onModeChange}

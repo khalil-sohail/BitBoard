@@ -44,7 +44,7 @@ function testPersistentBoundary(): void {
 }
 
 function testControllerOwnershipAndDomains(): void {
-  assert.equal((controller.match(/useEngine\(\)/g) ?? []).length, 1);
+  assert.equal((controller.match(/useEngine\(/g) ?? []).length, 1);
   assert.equal((controller.match(/useChessGame\(\)/g) ?? []).length, 1);
   assert.equal((controller.match(/useChessClock\(/g) ?? []).length, 1);
   assert.equal((controller.match(/useMoveReview\(\)/g) ?? []).length, 1);
@@ -58,7 +58,6 @@ function testControllerOwnershipAndDomains(): void {
 
 function testProtocolCriticalLifetimeIsPreserved(): void {
   for (const ref of [
-    'appliedOwnBookRef',
     'lastClockSearchPositionRef',
     'appliedBestMoveRequestRef',
     'nextReviewIdRef',
@@ -66,6 +65,7 @@ function testProtocolCriticalLifetimeIsPreserved(): void {
     'latestEngineInfoRef',
   ]) assert.match(controller, new RegExp(`const ${ref} = useRef`));
 
+  assert.match(controller, /positionFen: analysisPositionFen, ownBook/);
   for (const invariant of [
     'ownsOpponentReceipt(applicationReceipt)',
     'searchStartedRequestId',

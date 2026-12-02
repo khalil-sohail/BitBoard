@@ -26,6 +26,7 @@ interface ClockConfig {
   initialBlackMs: number;
   whiteIncMs: number;
   blackIncMs: number;
+  readyForPlay?: () => unknown;
   onTimeout?: (color: PlayerColor) => void;
 }
 
@@ -42,6 +43,7 @@ export function useChessClock({
   whiteIncMs,
   blackIncMs,
   onTimeout,
+  readyForPlay,
 }: ClockConfig, game?: Pick<Chess, 'turn'>): UseChessClockReturn {
   const [whiteMs, setWhiteMs] = useState(initialWhiteMs);
   const turn = game?.turn();
@@ -78,6 +80,7 @@ export function useChessClock({
   }, [clearTick]);
 
   const runTick = useCallback(() => {
+    if (readyForPlay && !readyForPlay()) { stopClock(); return; }
     const now = Date.now();
     const elapsed = now - lastTickRef.current;
     lastTickRef.current = now;
@@ -111,7 +114,7 @@ export function useChessClock({
         onTimeout?.('b');
       }
     }
-  }, [clearTick, onTimeout]);
+  }, [clearTick, onTimeout, readyForPlay, stopClock]);
 
   const startTick = useCallback(() => {
     clearTick();
@@ -131,11 +134,12 @@ export function useChessClock({
   }, [runTick]);
 
   const startClock = useCallback((side: PlayerColor) => {
+    if (readyForPlay && !readyForPlay()) return;
     activeSideRef.current = side;
     setActiveSide(side);
     setIsRunning(true);
     startTick();
-  }, [startTick]);
+  }, [readyForPlay, startTick]);
 
   const applyIncrement = useCallback((side: PlayerColor) => {
     if (side === 'w') {

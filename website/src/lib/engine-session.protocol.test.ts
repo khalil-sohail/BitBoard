@@ -1,3 +1,4 @@
+import { Chess } from 'chess.js';
 import { EventEmitter } from 'events';
 import { ChildProcess, SpawnOptions } from 'child_process';
 import path from 'path';
@@ -1649,7 +1650,65 @@ async function testRequestBudget(): Promise<void> {
   await pool.shutdown();
 }
 
+async function testAckInTransitAtDisconnect() {
+  const { engines, socket, pool } = await createManualSessionFactory();
+  socket.emitRawMessage(JSON.stringify(opponentSearch()));
+  engines[0].emitBestMove();
+  const result = await waitForMessage(socket, 'bestmove');
+  const board = new Chess();
+  board.move(result.move!);
+  // The transport accepted this exact applied receipt. Hold delivery to the
+  // old handler until its connection has closed and a new owner is ready.
+  const outbound = [JSON.stringify({ type: 'resultAck', requestId: result.requestId,
+    positionKey: result.positionKey, applied: true, oldFen: result.positionFen, newFen: board.fen() })];
+  const replacement = new MockSocket();
+  pool.handleConnection(replacement.asWebSocket(), 'replacement');
+  socket.close();
+  await waitForMessage(replacement, 'ready');
+  socket.emitRawMessage(outbound.shift()!);
+  assert.equal(messagesOfType(socket, 'move-applied').length, 0);
+  assert.equal(messagesOfType(replacement, 'move-applied').length, 0);
+  replacement.emitRawMessage(JSON.stringify({type: 'position', fen: DEFAULT_START_FEN, moves: ['e2e4'], requestId: 2}));
+  assert.equal((await waitForMessage(replacement, 'position-ready')).positionFen, board.fen());
+  board.move('e5');
+  replacement.emitRawMessage(JSON.stringify(opponentSearch({requestId: 3, moves: ['e2e4','e7e5']})));
+  assert.equal((await waitForMessage(replacement, 'search-started')).positionFen, board.fen());
+  engines[1].emitBestMove('bestmove g1f3');
+  const next = await waitForMessage(replacement, 'bestmove');
+  acknowledgeAppliedMove(replacement, next);
+  assert.equal((await waitForMessage(replacement, 'move-applied')).requestId, 3);
+  assert.equal(messagesOfType(replacement, 'error').length, 0);
+  replacement.close(); await pool.shutdown();
+}
+
+async function testExitDuringOwnedOperation() {
+  for (const purpose of ['opponent', 'awaiting-application', 'training-root-review', 'training-result-review', 'training-hint', 'analysis']) {
+    const { engines, socket, pool } = await createManualSessionFactory();
+    const child = engines[0];
+    const opponent = purpose === 'opponent' || purpose === 'awaiting-application';
+    socket.emitRawMessage(JSON.stringify(opponent ? opponentSearch() : analysisSearch({ purpose })));
+    await waitForMessage(socket, 'search-started');
+    if (purpose === 'awaiting-application') {
+      child.emitBestMove();
+      await waitForMessage(socket, 'bestmove');
+    }
+    child.exitCode = 1;
+    child.emit('exit', 1, null);
+    const failure = await waitForMessage(socket, 'error');
+    assert.equal(failure.code, 'ENGINE_LOST');
+    assert.equal(socket.readyState, WebSocket.CLOSED);
+    assert.deepEqual(pool.getDebugState(), { activeIds: [], queuedIds: [], reservedMiB: 160 });
+    const count = socket.sent.length;
+    child.emitInfo(); child.emitBestMove(); child.emit('close', 1, null);
+    assert.equal(socket.sent.length, count);
+    await pool.shutdown();
+    assert.deepEqual(pool.getDebugState(), { activeIds: [], queuedIds: [], reservedMiB: 0 });
+  }
+}
+
 async function run(): Promise<void> {
+  await testExitDuringOwnedOperation();
+  await testAckInTransitAtDisconnect();
   await testRequestBudget();
   testJsonBoundary();
   testFenValidation();

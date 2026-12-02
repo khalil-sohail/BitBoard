@@ -31,6 +31,9 @@ export function deriveAnalysisPresentation(input: {
   if (input.lifecycle === 'idle') {
     return { state: 'idle', label: 'Ready to analyze', detail: 'Choose a source position to begin.', tone: 'normal' };
   }
+  if (input.terminal) {
+    return { state: 'terminal', label: input.terminal, detail: 'Select an earlier position to analyze the game.', tone: 'normal' };
+  }
   if (input.connectionStatus === 'error' || input.connectionStatus === 'session_expired') {
     return { state: 'error', label: 'Engine unavailable', detail: 'The current position is preserved. Retry or choose another position.', tone: 'error' };
   }
@@ -39,9 +42,6 @@ export function deriveAnalysisPresentation(input: {
   }
   if (input.connectionStatus === 'connecting' || input.connectionStatus === 'queued') {
     return { state: 'loading-position', label: input.connectionStatus === 'queued' ? 'Waiting for an engine session…' : 'Connecting…', detail: 'The position is loaded; analysis will start when the engine is ready.', tone: 'working' };
-  }
-  if (input.terminal) {
-    return { state: 'terminal', label: input.terminal, detail: 'Select an earlier position to analyze the game.', tone: 'normal' };
   }
   if (input.paused) {
     return { state: 'stopped', label: 'Analysis stopped', detail: input.snapshot ? 'Showing the last correlated snapshot.' : 'Resume to analyze this position.', tone: 'stopped' };

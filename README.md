@@ -70,6 +70,16 @@ The engine accepts same-origin HTTP browser upgrades to `/api/engine`. Use the c
 
 Admission limits apply to one server. Unrestricted public access remains unsupported.
 
+## Continuing an interrupted game
+
+Keep the page open. If the connection drops, the engine exits, or its session expires, Bitboard pauses both clocks and preserves the game, move history, playing side, board orientation and completed Training feedback. Recovery requests a fresh engine through the usual FIFO queue. Play resumes after the engine confirms the replayed position. The player's clock resumes on the player's turn. The engine clock resumes when its replacement search starts. Time spent disconnected or queued costs neither side time.
+
+For an active session, automatic retries wait 1, 3 and 8 seconds. **Retry connection** starts another attempt after recovery stops. **Return to setup** cancels acquisition. A session can wait in the queue until a slot opens or you leave. An idle engine session expires after two minutes and an active allocation has a two-hour maximum.
+
+You can browse Analysis history while waiting. A running analysis starts at the latest selected position with the current settings. An explicitly stopped analysis stays stopped. A replacement engine starts with fresh search and ponder state.
+
+The game record lives in the current browser page. Reloading or closing it ends recovery. Account-based recovery, cross-device recovery and durable server-side game storage are unavailable.
+
 ## Engine and offline tuning
 
 ```sh
@@ -96,7 +106,7 @@ Tuning never promotes automatically. The candidate executable for this example i
 
 ## Current limitations
 
-Use the application with trusted local clients. Training offers a two-ply takeback after a complete turn. Fair Play has no takebacks. Board Flip changes the view. Analysis can inspect earlier positions of completed PGNs. A lost connection pauses the local game and clocks. Starting a new game replaces that record, and same-game recovery is unavailable. Queued Analysis startup and native terminal scoring have known limitations. Fair Play hides analysis in the interface but still receives engine telemetry. No calibrated Elo, WCAG conformance or production concurrency rating is claimed.
+Use the application with trusted local clients. Training offers a two-ply takeback after a complete turn. Fair Play has no takebacks. Board Flip changes the view. Analysis can inspect earlier positions of completed PGNs. Native terminal scoring has known limitations. Fair Play hides analysis in the interface but still receives engine telemetry. No calibrated Elo, WCAG conformance or production concurrency rating is claimed.
 
 ## Screenshots
 

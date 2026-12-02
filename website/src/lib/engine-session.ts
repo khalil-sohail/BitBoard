@@ -130,7 +130,7 @@ type PendingOperation =
       retryCount?: number;
     }
   | { type: 'newgame' }
-  | { type: 'position'; startFen: string; moves: string[] }
+  | { type: 'position'; startFen: string; moves: string[]; requestId?: number }
   | { type: 'setoption'; name: EngineOptionName; value: number | boolean | string };
 
 interface EngineSession {
@@ -159,6 +159,7 @@ interface EngineSession {
   lineBuffer: string;
   watchdog: ActiveSearchWatchdog | null;
   ready: boolean;
+  readyReply?: { type: 'ready' } | { type: 'position-ready'; requestId: number; positionFen: string };
   startupTimer: NodeJS.Timeout;
   replaceAfterClose?: () => void;
 }
@@ -167,7 +168,6 @@ interface QueuedClient {
   id: string;
   ws: WebSocket;
   enqueuedAt: number;
-  removeCloseListener: () => void;
 }
 
 type EnginePoolOptions = {
@@ -213,7 +213,6 @@ export class EnginePoolManager {
   private stopAckTimeoutMs: number;
   private depthSearchWatchdogMs: number;
   private spawnEngineProcess: (enginePath: string, args: string[], options?: SpawnOptions) => ChildProcess;
-  private sessionGenerations = new WeakMap<WebSocket, number>();
   private readonly queueCapacity: number;
   private readonly requestBurst: number;
   private readonly now: () => number;
@@ -252,8 +251,8 @@ export class EnginePoolManager {
     } else {
       if (this.waitQueue.length >= this.queueCapacity) {
         console.warn('Engine queue capacity reached');
-        this.sendIfOpen(ws, JSON.stringify({ type: 'error', message: 'Server is full. Try again later.' }));
-        ws.close();
+        this.sendIfOpen(ws, JSON.stringify({ type: 'error', code: 'QUEUE_FULL', message: 'Server is full. Try again later.' }));
+        ws.close(1013, 'Queue full');
         return;
       }
       if (this.debug) console.log('Engine reservation unavailable, queueing connection');
@@ -264,7 +263,7 @@ export class EnginePoolManager {
   private attachMessageHandler(ws: WebSocket, id: string) {
     // The bucket belongs to the socket, including queueing and engine replacement.
     const admit = requestBudget(this.requestBurst, 8, this.now);
-    ws.on('message', (raw: RawData, binary: boolean) => {
+    const onMessage = (raw: RawData, binary: boolean) => {
       if (!this.isSocketOpen(ws)) return;
       if (binary) { ws.close(1003, 'Text messages required'); return; }
       const parsed = parseClientMessage(raw);
@@ -288,6 +287,11 @@ export class EnginePoolManager {
       } else {
         this.handleClientMessage(id, parsed.value);
       }
+    };
+    ws.on('message', onMessage);
+    ws.once('close', () => {
+      ws.off('message', onMessage);
+      this.terminateSession(id, 'disconnected');
     });
   }
 
@@ -295,8 +299,7 @@ export class EnginePoolManager {
     this.closing = true;
     // Remove waiters first so releasing an active slot cannot start a new child.
     for (const entry of this.waitQueue.splice(0)) {
-      entry.removeCloseListener();
-      entry.ws.close();
+      entry.ws.close(1001, 'Server shutdown');
     }
     for (const session of this.active.values()) {
       if (session.awaitingMoveApplication) clearTimeout(session.awaitingMoveApplication.timer);
@@ -324,20 +327,7 @@ export class EnginePoolManager {
       return;
     }
 
-    const handleQueuedClose = () => {
-      this.removeQueuedClient(id);
-    };
-
-    ws.once('close', handleQueuedClose);
-
-    const entry: QueuedClient = {
-      id,
-      ws,
-      enqueuedAt: Date.now(),
-      removeCloseListener: () => {
-        ws.off('close', handleQueuedClose);
-      },
-    };
+    const entry: QueuedClient = { id, ws, enqueuedAt: Date.now() };
 
     this.waitQueue.push(entry);
 
@@ -355,8 +345,7 @@ export class EnginePoolManager {
       return false;
     }
 
-    const [entry] = this.waitQueue.splice(qIndex, 1);
-    entry.removeCloseListener();
+    this.waitQueue.splice(qIndex, 1);
 
     if (updatePositions) {
       this.updateQueuePositions();
@@ -372,7 +361,6 @@ export class EnginePoolManager {
       const entry = this.waitQueue[index];
       if (!this.isSocketOpen(entry.ws)) {
         this.waitQueue.splice(index, 1);
-        entry.removeCloseListener();
         changed = true;
       }
     }
@@ -409,16 +397,17 @@ export class EnginePoolManager {
   private spawnEngine(
     ws: WebSocket,
     id: string,
-    attachSocketHandlers = true,
     recoverySearch?: Extract<PendingOperation, { type: 'search' }>,
     requestedOwnBook = true,
     lastAppliedOpponentFen: string | null = null,
+    sessionGeneration = 1,
+    createdAt = this.now(),
   ) {
     if (!this.isSocketOpen(ws) || !this.canAdmit()) return;
 
     const enginePath = this.resolveEnginePath();
     if (!fs.existsSync(enginePath)) {
-      this.sendIfOpen(ws, JSON.stringify({ type: 'error', message: 'Engine binary unavailable' }));
+      this.sendIfOpen(ws, JSON.stringify({ type: 'error', code: 'ENGINE_INIT_FAILED', message: 'Engine binary unavailable' }));
       ws.close();
       return;
     }
@@ -434,21 +423,19 @@ export class EnginePoolManager {
     } catch {
       this.reservations.delete(closed);
       resolveClose();
-      this.sendIfOpen(ws, JSON.stringify({ type: 'error', message: 'Failed to start engine' }));
+      this.sendIfOpen(ws, JSON.stringify({ type: 'error', code: 'ENGINE_INIT_FAILED', message: 'Failed to start engine' }));
       ws.close();
       return;
     }
 
-    const sessionGeneration = (this.sessionGenerations.get(ws) ?? 0) + 1;
-    this.sessionGenerations.set(ws, sessionGeneration);
     const session: EngineSession = {
       id,
       process: engineProcess,
       ws,
-      createdAt: Date.now(),
-      lastActivityAt: Date.now(),
+      createdAt,
+      lastActivityAt: createdAt,
       idleTimer: setTimeout(() => this.terminateSession(id, 'idle'), this.idleTimeoutMs),
-      sessionTimer: setTimeout(() => this.terminateSession(id, 'session_expired'), this.sessionMaxMs),
+      sessionTimer: setTimeout(() => this.terminateSession(id, 'session_expired'), Math.max(1, createdAt + this.sessionMaxMs - this.now())),
       currentDepth: 0,
       pvs: [],
       startFen: DEFAULT_START_FEN,
@@ -470,12 +457,15 @@ export class EnginePoolManager {
     };
 
     this.active.set(id, session);
+    if (!recoverySearch) this.sendIfOpen(ws, JSON.stringify({ type: 'initializing', sessionId: id, sessionGeneration }));
 
-    const fail = (message: string) => {
+    const fail = (message: string, retryable = session.ready) => {
       if (this.active.get(id) !== session) return;
-      this.sendIfOpen(ws, JSON.stringify({ type: 'error', message }));
+      const code = retryable ? 'ENGINE_LOST' : 'ENGINE_INIT_FAILED';
+      console.warn(code, message);
       this.terminateSession(id, 'error');
-      if (!session.ready && this.isSocketOpen(ws)) ws.close();
+      this.sendIfOpen(ws, JSON.stringify({ type: 'error', code, message }));
+      if (this.isSocketOpen(ws)) ws.close(retryable ? 1011 : 1008, code);
     };
     engineProcess.once('close', () => {
       fail('Engine closed unexpectedly');
@@ -487,7 +477,7 @@ export class EnginePoolManager {
       }
     });
     engineProcess.on('error', () => fail('Engine process error'));
-    engineProcess.once('exit', () => fail('Engine exited unexpectedly'));
+    engineProcess.once('exit', () => fail('Engine exited unexpectedly', true));
     engineProcess.stdin?.on('error', () => fail('Engine input closed'));
     engineProcess.stderr?.on('data', () => {});
 
@@ -515,6 +505,10 @@ export class EnginePoolManager {
 
           if (!session.ready) {
             // ── Initialisation handshake ─────────────────────────────────
+            if (this.bookPath && trimmed.startsWith('info string Failed to load book:')) {
+              fail('Engine could not initialize the configured opening book');
+              return;
+            }
             if (trimmed === expectedOption) fixedHashConfirmed = true;
             if (trimmed === 'uciok') {
               if (!fixedHashConfirmed) {
@@ -543,7 +537,12 @@ export class EnginePoolManager {
             } else if (trimmed.startsWith('bestmove ')) {
               this.handleBestMoveLine(id, trimmed);
             } else if (trimmed === 'readyok') {
-              this.sendIfOpen(ws, JSON.stringify({ type: 'ready' }));
+              const reply = session.readyReply;
+              session.readyReply = undefined;
+              if (reply) {
+                this.sendIfOpen(ws, JSON.stringify({ ...reply, sessionId: id, sessionGeneration }));
+                this.runPendingOperation(session);
+              }
             }
           }
         }
@@ -554,11 +553,6 @@ export class EnginePoolManager {
       fail('Failed to start engine');
     }
 
-    if (attachSocketHandlers) {
-      ws.on('close', () => {
-        this.terminateSession(id, 'disconnected');
-      });
-    }
   }
 
   // ── Engine stdout handlers ──────────────────────────────────────────────────
@@ -926,7 +920,7 @@ export class EnginePoolManager {
     if (data.type === 'position') {
       const moves = data.moves;
       const startFen = data.fen;
-      this.enqueueControlOperation(session, { type: 'position', startFen, moves });
+      this.enqueueControlOperation(session, { type: 'position', startFen, moves, requestId: data.requestId });
       return;
     }
 
@@ -1086,7 +1080,7 @@ export class EnginePoolManager {
       return;
     }
 
-    if (session.activeSearch || session.ponderState.status === 'pondering' || session.ponderState.status === 'hit') {
+    if (session.readyReply || session.activeSearch || session.ponderState.status === 'pondering' || session.ponderState.status === 'hit') {
       session.pendingOperation = operation;
       this.invalidateActiveSearch(session);
       return;
@@ -1098,7 +1092,7 @@ export class EnginePoolManager {
   private enqueueControlOperation(session: EngineSession, operation: Exclude<PendingOperation, { type: 'search' }>) {
     if (!session.process.stdin) return;
 
-    if (session.activeSearch || session.ponderState.status === 'pondering' || session.ponderState.status === 'hit') {
+    if (session.readyReply || session.activeSearch || session.ponderState.status === 'pondering' || session.ponderState.status === 'hit') {
       session.pendingOperation = operation;
       this.invalidateActiveSearch(session);
       return;
@@ -1154,6 +1148,7 @@ export class EnginePoolManager {
 
     if (operation.type === 'newgame') {
       writeUciCommand(session.process.stdin, buildSetOptionCommand('MultiPV', ANALYSIS_MULTIPV));
+      session.readyReply = { type: 'ready' };
       writeUciCommand(session.process.stdin, 'ucinewgame');
       writeUciCommand(session.process.stdin, 'isready');
       session.startFen = DEFAULT_START_FEN;
@@ -1173,6 +1168,11 @@ export class EnginePoolManager {
     writeUciCommand(session.process.stdin, buildPositionCommand(operation.startFen, operation.moves));
     session.startFen = operation.startFen;
     session.uciMoves = operation.moves;
+    if (operation.requestId !== undefined) {
+      const positionFen = resolveExactPosition(operation.startFen, operation.moves)!.fen();
+      session.readyReply = { type: 'position-ready', requestId: operation.requestId, positionFen };
+      writeUciCommand(session.process.stdin, 'isready');
+    }
   }
 
   private startSearch(session: EngineSession, operation: Extract<PendingOperation, { type: 'search' }>) {
@@ -1434,7 +1434,8 @@ export class EnginePoolManager {
     const { id, ws } = session;
     session.replaceAfterClose = () => {
       if (this.isSocketOpen(ws)) {
-        this.spawnEngine(ws, id, false, recoverySearch, session.requestedOwnBook, session.lastAppliedOpponentFen);
+        this.spawnEngine(ws, id, recoverySearch, session.requestedOwnBook, session.lastAppliedOpponentFen,
+          session.sessionGeneration + 1, session.createdAt);
       }
     };
     this.terminateSession(id, 'replacement');
@@ -1445,11 +1446,10 @@ export class EnginePoolManager {
   private updateActivity(id: string) {
     const session = this.active.get(id);
     if (session) {
-      session.lastActivityAt = Date.now();
+      session.lastActivityAt = this.now();
       clearTimeout(session.idleTimer);
       session.idleTimer = setTimeout(() => this.terminateSession(id, 'idle'), this.idleTimeoutMs);
-      clearTimeout(session.sessionTimer);
-      session.sessionTimer = setTimeout(() => this.terminateSession(id, 'session_expired'), this.sessionMaxMs);
+      // The creation-time absolute deadline is independent of activity.
     }
   }
 
@@ -1487,6 +1487,7 @@ export class EnginePoolManager {
 
     this.active.delete(id);
 
+    if (reason === 'shutdown' && this.isSocketOpen(session.ws)) session.ws.close(1001, 'Server shutdown');
     if (reason === 'session_expired' || reason === 'idle' || reason === 'released') {
       if (session.ws.readyState === WebSocket.OPEN) {
         if (reason === 'released') {
@@ -1494,7 +1495,7 @@ export class EnginePoolManager {
         } else {
           this.sendIfOpen(session.ws, JSON.stringify({ type: 'session_expired', reason }));
         }
-        session.ws.close();
+        session.ws.close(reason === 'released' ? 1000 : 4001, reason);
       }
     }
 
@@ -1516,7 +1517,6 @@ export class EnginePoolManager {
       const next = this.waitQueue.shift();
       if (next) {
         queueChanged = true;
-        next.removeCloseListener();
 
         if (!this.isSocketOpen(next.ws)) {
           continue;
