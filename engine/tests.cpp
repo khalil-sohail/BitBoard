@@ -1,4 +1,6 @@
 #include "board.hpp"
+#include "tests/position_snapshot.hpp"
+#include <random>
 #include "app/uci_telemetry.hpp"
 #include "eval/eval_masks.hpp"
 #include "eval/eval_tables.hpp"
@@ -183,6 +185,250 @@ void walkTreeAndVerify(Board& board, int depth) {
         require(postUndoStaticEval == preMoveStaticEval,
                 "Static eval mismatch after undo for move: " + moveKey(move));
     }
+}
+
+void checkPosition(const Board& board) {
+    require(board.getHash() == board.computePolyglotHash(), "Incremental hash mismatch");
+    require(board.evaluate() == board.computeStaticEvaluation(), "Incremental evaluation mismatch");
+    uint64_t all = 0;
+    for (Color side : {Color::White, Color::Black}) {
+        uint64_t pieces = 0;
+        for (int type = 0; type < static_cast<int>(PieceType::Count); ++type) {
+            const auto bb = board.getBitboard(side, static_cast<PieceType>(type));
+            require(!(pieces & bb), "Overlapping piece types");
+            pieces |= bb;
+        }
+        require(pieces == board.occupancy(side) && !(all & pieces), "Overlapping colors");
+        all |= pieces;
+    }
+    require(all == board.occupancyAll(), "Inconsistent occupancy");
+}
+
+void test_position_round_trips() {
+    Board board;
+    for (const auto& [fen, uci] : std::vector<std::pair<std::string, std::string>>{
+        {"4k3/8/8/8/8/8/4P3/4K3 w - - 0 1", "e2e4"},
+        {"4k3/8/8/8/3p4/8/4P3/4K3 w - - 0 1", "e2e4"},
+        {"4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1", "e5d6"},
+        {"4r1k1/8/8/3pP3/8/8/8/4K3 w - d6 0 1", "e1d1"},
+        {"4k3/8/8/3p4/8/8/8/4K3 w - d6 0 1", "e1f1"},
+        {"1r2k3/P7/8/8/8/8/8/4K3 w - - 0 1", "a7b8n"},
+        {"4k3/P7/8/8/8/8/8/4K3 w - - 0 1", "a7a8r"},
+        {"r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", "a1a8"},
+        {"r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", "e1g1"},
+        {"r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1", "e1c1"},
+        {"r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1", "e8g8"},
+        {"r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1", "e8c8"},
+    }) {
+        require(board.loadFEN(fen), fen);
+        checkPosition(board);
+        const auto initial = PositionSnapshot::take(board);
+        for (int repeat = 0; repeat < 2; ++repeat) {
+            // Start with a legal move and descend into a synthetic subtree.
+            applyMustSucceed(board, uci);
+            checkPosition(board);
+            std::vector<decltype(PositionSnapshot::take(board))> stack;
+            for (int depth = 0; depth < 5; ++depth) {
+                stack.push_back(PositionSnapshot::take(board));
+                board.makeNullMove();
+                checkPosition(board);
+            }
+            while (!stack.empty()) {
+                board.undoNullMove();
+                checkPosition(board);
+                require(PositionSnapshot::take(board) == stack.back(), "Nested null mismatch: " + uci);
+                stack.pop_back();
+            }
+            require(board.undoMove(), "Undo " + uci);
+            checkPosition(board);
+            require(PositionSnapshot::take(board) == initial, "Special move round trip: " + uci);
+        }
+    }
+
+    for (unsigned seed : {20261130u, 20261202u, 501u, 509u}) {
+        board.reset();
+        std::mt19937 rng(seed);
+        std::vector<decltype(PositionSnapshot::take(board))> stack;
+        for (int ply = 0; ply < 80; ++ply) {
+            const auto legal = board.generateLegalMoves();
+            if (legal.empty()) break;
+            stack.push_back(PositionSnapshot::take(board));
+            board.makeMove(legal[rng() % legal.size()]);
+            checkPosition(board);
+        }
+        std::cout << "Position round trips seed=" << seed << " plies=" << stack.size() << '\n';
+        while (!stack.empty()) {
+            require(board.undoMove(), "Missing legal undo");
+            checkPosition(board);
+            require(PositionSnapshot::take(board) == stack.back(), "Seeded round trip mismatch");
+            stack.pop_back();
+        }
+    }
+}
+
+void test_repetition_boundaries() {
+    Board board;
+    for (auto move : {"g1f3", "g8f6", "f3g1", "f6g8"}) applyMustSucceed(board, move);
+    require(board.isRepetition(), "Played cycle");
+    const auto initial = PositionSnapshot::take(board);
+    board.makeNullMove();
+    board.makeNullMove();
+    require(!board.isRepetition(), "Synthetic cycle must not reach game history");
+    for (auto move : {"g1f3", "g8f6", "f3g1", "f6g8"}) applyMustSucceed(board, move);
+    require(!board.isRepetition(), "Synthetic starting position counted as played");
+    applyMustSucceed(board, "g1f3");
+    require(board.isRepetition(), "Repeated legal child inside null boundary");
+    for (int i = 0; i < 5; ++i) require(board.undoMove(), "Missing legal child");
+    board.undoNullMove();
+    board.undoNullMove();
+    require(PositionSnapshot::take(board) == initial && board.isRepetition(), "Lost game history");
+
+    for (bool pinned : {false, true}) {
+        const std::string fen = pinned ? "4r1k1/8/8/3pP3/8/8/8/4K3 w - d6 0 1"
+                                       : "5rk1/8/8/3pP3/8/8/8/4K3 w - d6 0 1";
+        require(board.loadFEN(fen), fen);
+        const auto ep = board.getHash();
+        for (auto move : {"e1d1", "g8h8", "d1e1", "h8g8"}) applyMustSucceed(board, move);
+        require(board.getHash() != ep, "Geometric EP must distinguish Polyglot keys");
+        require(board.isRepetition() == pinned, "Repetition must distinguish legal EP only");
+    }
+}
+
+void test_castling_prerequisites() {
+    Board board;
+    for (const auto& [placement, rights, castle, expected] :
+         std::vector<std::tuple<std::string, std::string, std::string, bool>>{
+             {"4k3/8/8/8/8/8/8/4K3", "KQ", "e1c1", false},
+             {"4k3/8/8/8/8/8/8/4K2r", "K", "e1g1", false},
+             {"4k3/8/8/8/8/8/8/4K2B", "K", "e1g1", false},
+             {"4k3/8/8/8/8/8/4K3/7R", "K", "e1g1", false},
+             {"4k3/8/8/8/8/8/8/4K2R", "-", "e1g1", false},
+             {"k3r3/8/8/8/8/8/8/4K2R", "K", "e1g1", false},
+             {"k4r2/8/8/8/8/8/8/4K2R", "K", "e1g1", false},
+             {"k5r1/8/8/8/8/8/8/4K2R", "K", "e1g1", false},
+             {"k7/8/8/8/8/8/8/RN2K3", "Q", "e1c1", false},
+             {"k6r/8/8/8/8/8/8/4K2R", "K", "e1g1", true},
+             {"1r5k/8/8/8/8/8/8/R3K3", "Q", "e1c1", true},
+         }) {
+        require(board.loadFEN(placement + " w " + rights + " - 0 1"), placement);
+        for (const auto& moves : {board.generateLegalMoves(), board.generatePseudoLegalMoves()}) {
+            require(std::any_of(moves.begin(), moves.end(), [&](const Move& m) {
+                return moveKey(m) == castle;
+            }) == expected, "Castling prerequisite: " + placement);
+        }
+    }
+    for (bool king : {true, false}) {
+        require(board.loadFEN("4k3/8/8/8/8/8/8/4K2R w K - 0 1"), "Castling fixture");
+        applyMustSucceed(board, king ? "e1f1" : "h1h2");
+        applyMustSucceed(board, "e8f8");
+        applyMustSucceed(board, king ? "f1e1" : "h2h1");
+        applyMustSucceed(board, "f8e8");
+        require(!board.parseMove("e1g1").move, "Returning a piece restored its right");
+    }
+}
+
+void test_quiescence_positions() {
+    Board board;
+    timeAborted = false;
+    deadlineActive = false;
+    const auto q = [&](int ply) {
+        return quiescenceSearch(board, -SearchConstants::INF_SCORE, SearchConstants::INF_SCORE, ply);
+    };
+    // The only reply is a quiet king move. Evaluate the actual evasion.
+    require(board.loadFEN("7k/8/6K1/8/8/8/8/7R b - - 0 1"), "Quiet evasion fixture");
+    const auto legal = board.generateLegalMoves();
+    require(board.inCheck(Color::Black) && legal.size() == 1 && !legal.front().isCapture, "Quiet check");
+    board.makeMove(legal.front());
+    const int expected = -q(2);
+    board.undoMove();
+    require(q(1) == expected, "Checked side must search its quiet evasion");
+    require(board.loadFEN("7k/6Q1/6K1/8/8/8/8/8 b - - 100 1"), "Checkmated fixture");
+    for (int ply : {0, 1, 12, SearchConstants::MAX_PLY}) {
+        require(q(ply) == -SearchConstants::MATE_SCORE + ply, "Mate at horizon or ply limit");
+    }
+    require(board.loadFEN("7k/5K2/4Q3/8/8/8/8/8 w - - 0 1"), "Stalemating move fixture");
+    applyMustSucceed(board, "e6g6");
+    require(board.generateLegalMoves().empty() && !board.inCheck(Color::Black) && q(1) == 0,
+            "Material advantage turned into stalemate");
+    require(board.loadFEN("k7/2P5/K7/8/8/8/8/8 w - - 0 1"), "Quiet promotion");
+    require(board.generatePseudoLegalCaptures().empty() && q(1) == SearchConstants::MATE_SCORE - 2,
+            "Horizon lost a quiet promotion");
+    require(board.loadFEN("7k/8/8/8/8/8/4P3/4K3 w - - 0 1"), "Quiet nonterminal");
+    require(board.generatePseudoLegalCaptures().empty() && board.evaluateSideToMove() > 0 &&
+            q(1) == board.evaluateSideToMove(), "Empty tactical list became a draw");
+    // A quiet start position searched with an artificially high null window
+    // prunes every move. The fail-low result must stay a representable bound.
+    board.reset();
+    SearchInternal::clearTT(); SearchInternal::clearKillers();
+    const int bound = negamax(board, 1, 1999, 2000, 1);
+    require(bound <= 1999 && bound > -SearchConstants::MATE_SCORE + SearchConstants::MAX_PLY,
+            "All-pruned node leaked a sentinel");
+    // A stopped recursive search leaves the caller's branch owned by the caller.
+    board.makeNullMove();
+    const auto branch = PositionSnapshot::take(board);
+    timeAborted = true;
+    require(negamax(board, 4, -3000, 3000, -1) == 0 && timeAborted &&
+            searchStopReason != SearchStopReason::Terminal && PositionSnapshot::take(board) == branch,
+            "Cancellation classified or modified a branch");
+    board.undoNullMove();
+    timeAborted = false;
+}
+
+void test_reference_perft() {
+    for (const auto& [fen, nodes] : std::vector<std::pair<std::string, uint64_t>>{
+        {"r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 0 1", 97862},
+        {"8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - - 0 1", 2812},
+        {"r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq - 0 1", 9467},
+        {"rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ - 1 8", 62379},
+    }) {
+        Board board;
+        require(board.loadFEN(fen) && board.perft(3) == nodes, "Reference perft: " + fen);
+    }
+}
+
+void test_horizon_mate() {
+    Board board;
+    require(board.loadFEN("7k/8/5KQ1/8/8/8/8/8 w - - 0 1"), "Mate fixture");
+    for (int depth : {1, 3}) {
+        int score = 0;
+        SearchInternal::clearTT();
+        const auto best = findBestMove(board, depth, 30000, &score).first;
+        require(moveKey(best) == "g6g7" && score == SearchConstants::MATE_SCORE,
+                "Expected g6g7 mate in one, got " + moveKey(best) + " " + std::to_string(score));
+    }
+}
+
+void test_horizon_stalemate() {
+    Board board;
+    require(board.loadFEN("7k/5K2/6Q1/8/8/8/8/8 b - - 0 1"), "Stalemate fixture");
+    deadlineActive = false;
+    timeAborted = false;
+    for (int depth : {0, 1, 3}) {
+        require(negamax(board, depth, -1000, -999, -1) == 0, "Stalemate must precede pruning");
+    }
+    require(quiescenceSearch(board, -1000000, 1000000, 0) == 0, "Stalemate at horizon");
+}
+
+void test_nested_null_ep() {
+    Board board;
+    require(board.loadFEN("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 1"), "EP fixture");
+    const auto initial = boardSignature(board);
+    board.makeNullMove();
+    board.makeMove(board.generateLegalMoves().front());
+    board.makeNullMove();
+    board.undoNullMove();
+    require(board.undoMove(), "Undo legal child");
+    board.undoNullMove();
+    require(boardSignature(board) == initial && board.getHash() == board.computePolyglotHash(),
+            "Lost audited EP/hash after null, d5d4, null and undo");
+}
+
+void test_home_rook_required() {
+    Board board;
+    require(board.loadFEN("4k3/8/8/8/8/8/8/4K3 w K - 0 1"), "Raw castling right");
+    for (const auto& move : board.generatePseudoLegalMoves())
+        require(!move.isKingSideCastle, "Generated e1g1 without h1 rook");
+    require(!board.parseMove("e1g1").move, "Accepted rookless castle");
 }
 
 void test_scholars_mate_sequence() {
@@ -1541,14 +1787,14 @@ void test_phase7_fixed_depth_search_baseline() {
 
     int score = SearchConstants::INF_SCORE;
     const auto [bestMove, ponderMove] = findBestMove(board, 4, 30'000, &score);
-    require(moveKey(bestMove) == "b1c3", "Phase 7 fixed-depth start-position best move changed");
+    require(moveKey(bestMove) == "g1f3", "Phase 7 fixed-depth start-position best move changed");
     require(moveKey(ponderMove) == "g8f6", "Phase 7 fixed-depth start-position PV continuation changed");
     require(score == 0, "Phase 7 fixed-depth start-position score changed");
-    require(SearchInternal::g_nodesSearched == 10'598,
+    require(SearchInternal::g_nodesSearched == 10'354,
             "Phase 7 fixed-depth start-position deterministic node count changed");
-    require(qNodes.load(std::memory_order_relaxed) == 3'828,
+    require(qNodes.load(std::memory_order_relaxed) == 3'721,
             "Phase 7 fixed-depth start-position quiescence node count changed");
-    require(deltaPruneSkips.load(std::memory_order_relaxed) == 15,
+    require(deltaPruneSkips.load(std::memory_order_relaxed) == 5,
             "Phase 7 fixed-depth start-position delta-prune count changed");
 }
 
@@ -1898,7 +2144,26 @@ void test_transposition_table_memory() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--compare-positions") {
+        for (std::string fen; std::getline(std::cin, fen);) {
+            Board board;
+            if (!board.loadFEN(fen)) return 1;
+            PositionSnapshot::write(std::cout, board);
+            std::cout << '\t' << board.perft(2) << '\n';
+            for (const auto& move : board.generateLegalMoves()) {
+                std::cout << Board::squareToString(move.from) << Board::squareToString(move.to);
+                if (move.promotion) std::cout << board.pieceToChar(Color::Black, *move.promotion);
+                board.makeMove(move);
+                std::cout << '\t';
+                PositionSnapshot::write(std::cout, board);
+                std::cout << '\n';
+                board.undoMove();
+            }
+            std::cout << "end\n";
+        }
+        return 0;
+    }
     struct TestCase {
         std::string name;
         std::function<void()> fn;
@@ -1965,6 +2230,15 @@ int main() {
         {"Phase 5C PST static evaluation baselines", test_phase5c_piece_square_static_baselines},
         {"Phase 14 evaluation feature trace reconstruction", test_phase14_evaluation_feature_trace_reconstruction},
         {"UCI mate-score formatting", test_uci_mate_score_formatting},
+        {"Position hash and nested round trips", test_position_round_trips},
+        {"Repetition across null and EP boundaries", test_repetition_boundaries},
+        {"Castling prerequisites", test_castling_prerequisites},
+        {"Quiescence, pruning and cancellation", test_quiescence_positions},
+        {"Reference perft positions", test_reference_perft},
+        {"Audited horizon mate", test_horizon_mate},
+        {"Audited horizon stalemate", test_horizon_stalemate},
+        {"Audited nested null EP", test_nested_null_ep},
+        {"Audited rookless castle", test_home_rook_required},
         {"UCI output line serialization", test_uci_output_line_serialization},
     };
 

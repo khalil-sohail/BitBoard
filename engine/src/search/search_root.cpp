@@ -109,6 +109,10 @@ std::pair<Move, Move> findBestMove(Board& board, int maxDepth, long long timeLim
 
     std::vector<Move> rootMoves = board.generateLegalMoves();
     if (rootMoves.empty()) {
+        const int score = SearchConstants::terminalScore(board.inCheck(board.sideToMove()), 0);
+        if (outScore) *outScore = score;
+        const auto line = UciTelemetry::formatSearchInfo(0, 1, score, 0, 0, {});
+        if (line) UciTelemetry::writeLine(*line);
         searchStopReason.store(SearchStopReason::Terminal, std::memory_order_relaxed);
         return {Move{}, Move{}};
     }
@@ -116,7 +120,7 @@ std::pair<Move, Move> findBestMove(Board& board, int maxDepth, long long timeLim
         searchStopReason.store(SearchStopReason::ImmediateMove, std::memory_order_relaxed);
         return {rootMoves.front(), Move{}};
     }
-    if (rootMoves.size() == 1) {
+    if (useDeadline && rootMoves.size() == 1) {
         searchStopReason.store(SearchStopReason::CompletedDepth, std::memory_order_relaxed);
         return {rootMoves.front(), Move{}};
     }

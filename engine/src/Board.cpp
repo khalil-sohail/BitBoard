@@ -1,4 +1,5 @@
 #include "board.hpp"
+#include "move/move_hash.hpp"
 
 #include <cctype>
 #include <cstdint>
@@ -84,10 +85,39 @@ uint64_t Board::computePolyglotHash() const {
     return hash;
 }
 
+uint64_t Board::repetitionKey() const {
+    if (m_enPassantSquare < 0) return m_hash;
+    const auto epKey = MoveHash::enPassantHash(m_sideToMove, m_enPassantSquare, m_bitboards);
+    if (!epKey) return m_hash;
+
+    // Polyglot uses pawn geometry. Repetition requires an actually legal capture.
+    const int us = static_cast<int>(m_sideToMove);
+    const int captured = m_enPassantSquare + (us == WHITE_IDX ? -8 : 8);
+    const uint64_t victim = 1ULL << captured;
+    if (!(m_bitboards[1-us][PAWN_IDX] & victim) || isSquareOccupied(m_enPassantSquare))
+        return m_hash ^ epKey;
+    Board probe;
+    probe.m_bitboards = m_bitboards;
+    probe.m_bitboards[1-us][PAWN_IDX] &= ~victim;
+    for (int offset : {-1, 1}) {
+        const int file = captured % 8 + offset;
+        if (file < 0 || file > 7) continue;
+        const uint64_t pawn = 1ULL << (captured + offset);
+        if (m_bitboards[us][PAWN_IDX] & pawn) {
+            probe.m_bitboards[us][PAWN_IDX] = (m_bitboards[us][PAWN_IDX] ^ pawn)
+                                                | (1ULL << m_enPassantSquare);
+            if (!probe.inCheck(m_sideToMove)) return m_hash;
+        }
+    }
+    return m_hash ^ epKey;
+}
+
 bool Board::isRepetition() const {
-    const uint64_t currentHash = m_hash;
-    for (auto it = m_hashHistory.rbegin(); it != m_hashHistory.rend(); ++it) {
-        if (*it == currentHash) {
+    // The first real child saves its synthetic parent at historySize.
+    const size_t first = m_nullUndo.empty() ? 0 : m_nullUndo.back().historySize + 1;
+    const uint64_t currentHash = repetitionKey();
+    for (size_t end = m_hashHistory.size(); end > first; --end) {
+        if (m_hashHistory[end - 1] == currentHash) {
             return true;
         }
     }
@@ -109,6 +139,7 @@ bool Board::loadFEN(const std::string& fen) {
     m_gamePhase = 0;
     m_castlingRights = 0;
     m_enPassantSquare = -1;
+    m_nullUndo.clear();
     m_hashHistory.clear();
     m_undoStack.clear();
 

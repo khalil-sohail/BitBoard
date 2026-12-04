@@ -138,18 +138,24 @@ export async function exerciseGameState(cdp, {
     }, 'unchanged paused clocks');
   }
   async function assertReplay() {
-    for (const request of [...frames('sent', 'move'), ...frames('sent', 'analyze')]) {
-      const started = frames('received', 'search-started').find(m => m.requestId === request.requestId);
+    const requests = [...messages(cdp, 'sent', 'move'), ...messages(cdp, 'sent', 'analyze')];
+    for (const { socketId, message: request } of requests) {
+      // A reloaded page can reuse request IDs while CDP still sees the old socket close.
+      assert.ok(socketId);
+      const related = (direction, type) => messages(cdp, direction, type)
+        .filter(frame => frame.socketId === socketId && frame.message.requestId === request.requestId)
+        .map(frame => frame.message);
+      const [started] = related('received', 'search-started');
       if (!started) continue;
       const root = new Chess(request.fen);
       for (const m of request.moves) root.move(m);
       assert.equal(started.positionFen, root.fen());
-      for (const ack of frames('sent', 'resultAck').filter(m => m.requestId === request.requestId)) {
+      for (const ack of related('sent', 'resultAck')) {
         assert.equal(request.purpose, 'opponent');
         assert.equal(ack.applied, true);
         assert.equal(ack.positionKey, started.positionKey);
         assert.equal(ack.oldFen, root.fen());
-        const result = frames('received', 'bestmove').find(m => m.requestId === request.requestId);
+        const [result] = related('received', 'bestmove');
         root.move(result.move);
         assert.equal(ack.newFen, root.fen());
       }
@@ -436,6 +442,48 @@ export async function exerciseGameState(cdp, {
   await click('Cancel');
   assert.deepEqual(await history(), importedHistory);
   assert.equal(await ui("document.querySelector('[data-analysis-state]').dataset.analysisSnapshotFen"), priorSnapshot);
+  const loadFen = async fen => {
+    await click('Change position');
+    await click('FEN');
+    await setRange(cdp, 'analysis-setup-depth', 2);
+    await setTextArea(cdp, 'analysis-fen', fen);
+    await click('Load & Analyze');
+  };
+  const mateRoot = '7k/8/5KQ1/8/8/8/8/8 w - - 0 1';
+  await loadFen(mateRoot);
+  await until(() => textIncludes('+M1'), 'White mate in one on the evaluation display');
+  assert.ok(frames('received', 'info').some(info =>
+    info.pvs?.some(line => line.mate === 1 && line.pv?.[0] === 'g6g7')));
+  const terminalFen = '7k/5K2/6Q1/8/8/8/8/8 b - - 0 1';
+  const beforeTerminal = frames('sent', 'analyze').length;
+  const beforeAck = ackCount();
+  await loadFen(terminalFen);
+  await until(() => textIncludes('Stalemate'), 'imported stalemate');
+  await disconnect();
+  await resume();
+  await until(() => ui("document.querySelector('[data-analysis-state]').dataset.analysisState === 'terminal'"),
+    'recovered stalemate');
+  const confirmed = frames('received', 'position-ready').at(-1)?.positionFen;
+  const failures = Number(confirmed !== terminalFen);
+  assert.equal(failures, 0);
+  assert.equal(frames('sent', 'analyze').length, beforeTerminal);
+  const terminalAcks = ackCount() - beforeAck;
+  assert.equal(terminalAcks, 0);
+  await loadFen('r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1');
+  await play('e1', 'g1');
+  await plies(1);
+  assert.deepEqual(await history(), ['O-O']);
+  const rejected = [...frames('received', 'error'), ...frames('received', 'search-retrying')]
+    .filter(result => result.code === 'ENGINE_RESULT_REJECTED');
+  const results = frames('received', 'bestmove').filter(result => result.move !== null);
+  assert.ok(results.length > 0);
+  const illegal = rejected.length + results.filter(result => {
+    const board = new Chess(result.positionFen);
+    return !board.moves({ verbose: true }).some(move => move.lan === result.move);
+  }).length;
+  assert.equal(illegal, 0);
+  console.log('H05 Analysis', JSON.stringify({ terminalResultAcknowledgments: terminalAcks,
+    positionConfirmationFailures: failures, movesChecked: results.length, illegalEngineMoves: illegal }));
   // Exercise position editing and the promotion dialog at mobile size.
   await click('Change position'); await click('FEN');
   await setTextArea(cdp,'analysis-fen','7k/P7/8/8/8/8/8/7K w - - 0 19'); await click('Load & Analyze');

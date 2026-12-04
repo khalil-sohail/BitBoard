@@ -89,6 +89,7 @@ function connectCdp(url) {
         } catch { /* Development HMR can carry non-protocol frames. */ }
       }
       frames.push({
+        socketId: message.params.requestId,
         direction: message.method.endsWith('Sent') ? 'sent' : 'received',
         timestamp: Date.now(),
         payload: message.params.response.payloadData,

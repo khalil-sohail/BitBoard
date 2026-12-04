@@ -6,7 +6,7 @@
 #include <vector>
 
 void Board::makeNullMove() {
-    m_savedNullEP = m_enPassantSquare;
+    m_nullUndo.push_back({m_hashHistory.size(), m_enPassantSquare});
     m_hash ^= MoveHash::enPassantHash(m_sideToMove, m_enPassantSquare, m_bitboards);
     m_enPassantSquare = -1;
     m_sideToMove = (m_sideToMove == Color::White) ? Color::Black : Color::White;
@@ -16,7 +16,8 @@ void Board::makeNullMove() {
 void Board::undoNullMove() {
     m_sideToMove = (m_sideToMove == Color::White) ? Color::Black : Color::White;
     m_hash ^= MoveHash::SIDE_TO_MOVE_HASH;
-    m_enPassantSquare = m_savedNullEP;
+    m_enPassantSquare = m_nullUndo.back().enPassantSquare;
+    m_nullUndo.pop_back();
     m_hash ^= MoveHash::enPassantHash(m_sideToMove, m_enPassantSquare, m_bitboards);
 }
 
@@ -33,10 +34,10 @@ bool Board::undoMove() {
     m_mgScore = prev.mgScore;
     m_egScore = prev.egScore;
     m_gamePhase = prev.gamePhase;
+    m_hash = prev.hash;
     m_undoStack.pop_back();
 
     assert(!m_hashHistory.empty() && "Missing hash history entry on undoMove");
-    m_hash = m_hashHistory.back();
     m_hashHistory.pop_back();
 
     return true;

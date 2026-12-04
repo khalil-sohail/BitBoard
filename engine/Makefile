@@ -47,10 +47,13 @@ test: $(TEST_NAME) $(NAME)
 	./$(TEST_NAME)
 	ENGINE=./$(NAME) ./scripts/test_uci_profile_identity.sh
 	ENGINE=./$(NAME) bash ./scripts/test_uci_hash.sh
+	ENGINE=./$(NAME) bash ./scripts/test_uci_terminal.sh
 
 tuning-header-test: $(TEST_NAME) $(NAME)
 	./$(TEST_NAME)
 	ENGINE=./$(NAME) ./scripts/test_uci_profile_identity.sh
+
+tests.o: tests/position_snapshot.hpp
 
 $(TEST_NAME): $(TEST_OBJS)
 	$(CXX) $(TEST_CXXFLAGS) $(LDFLAGS) $(TEST_OBJS) $(LDLIBS) -o $(TEST_NAME)

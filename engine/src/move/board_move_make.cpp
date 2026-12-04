@@ -5,10 +5,11 @@
 #include <cstdint>
 
 void Board::makeMove(const Move& move) {
-    m_hashHistory.push_back(m_hash);
+    m_hashHistory.push_back(repetitionKey());
 
     m_undoStack.push_back({
         .bitboards = m_bitboards,
+        .hash = m_hash,
         .sideToMove = m_sideToMove,
         .castlingRights = m_castlingRights,
         .enPassantSquare = m_enPassantSquare,
@@ -100,14 +101,14 @@ void Board::makeMove(const Move& move) {
 
     if (m_sideToMove == Color::White) {
         if (move.piece == PieceType::King) m_castlingRights &= ~(MoveConstants::CASTLE_WK | MoveConstants::CASTLE_WQ);
-        if (move.piece == PieceType::Rook && move.from == 0) m_castlingRights &= ~MoveConstants::CASTLE_WQ;
-        if (move.piece == PieceType::Rook && move.from == 7) m_castlingRights &= ~MoveConstants::CASTLE_WK;
+        if (move.piece == PieceType::Rook && (move.from == 0 || move.to == 0)) m_castlingRights &= ~MoveConstants::CASTLE_WQ;
+        if (move.piece == PieceType::Rook && (move.from == 7 || move.to == 7)) m_castlingRights &= ~MoveConstants::CASTLE_WK;
         if (move.to == 56) m_castlingRights &= ~MoveConstants::CASTLE_BQ;
         if (move.to == 63) m_castlingRights &= ~MoveConstants::CASTLE_BK;
     } else {
         if (move.piece == PieceType::King) m_castlingRights &= ~(MoveConstants::CASTLE_BK | MoveConstants::CASTLE_BQ);
-        if (move.piece == PieceType::Rook && move.from == 56) m_castlingRights &= ~MoveConstants::CASTLE_BQ;
-        if (move.piece == PieceType::Rook && move.from == 63) m_castlingRights &= ~MoveConstants::CASTLE_BK;
+        if (move.piece == PieceType::Rook && (move.from == 56 || move.to == 56)) m_castlingRights &= ~MoveConstants::CASTLE_BQ;
+        if (move.piece == PieceType::Rook && (move.from == 63 || move.to == 63)) m_castlingRights &= ~MoveConstants::CASTLE_BK;
         if (move.to == 0) m_castlingRights &= ~MoveConstants::CASTLE_WQ;
         if (move.to == 7) m_castlingRights &= ~MoveConstants::CASTLE_WK;
     }
