@@ -111,7 +111,7 @@ Tuning never promotes automatically. The candidate executable for this example i
 
 ## Current limitations
 
-Use the application with trusted local clients. Training offers a two-ply takeback after a complete turn. Fair Play has no takebacks. Board Flip changes the view. Analysis can inspect earlier positions of completed PGNs. Native terminal scoring has known limitations. Fair Play hides analysis in the interface but still receives engine telemetry. No calibrated Elo, WCAG conformance or production concurrency rating is claimed.
+Use the application with trusted local clients. Training offers a two-ply takeback after a complete turn. Fair Play has no takebacks. Board Flip changes the view. Analysis can inspect earlier positions of completed PGNs. Native terminal scoring has known limitations. The server sends Fair Play sessions the final opponent move and gameplay lifecycle events. Evaluations, principal variations, search statistics and predicted replies stay outside that session protocol. Training receives coaching information and Analysis receives engine variations. Players on a local machine can still consult another session or an external engine. No calibrated Elo, WCAG conformance or production concurrency rating is claimed.
 
 ## Screenshots
 

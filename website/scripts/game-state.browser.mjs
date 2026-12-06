@@ -23,7 +23,7 @@ export function terminalFixtureBook() {
 // Exercise the persistent controller through the board, setup, sidebars and real
 // socket. Holding delivery lets a user act during an otherwise immediate book hit.
 export async function exerciseGameState(cdp, {
-  evaluate, clickButton, move, setRange, setTextArea, waitUntil, messages, fairClockState, clockSeconds,
+  evaluate, clickButton, move, setRange, setTextArea, waitUntil, messages, fairClockState, clockSeconds, nativeBookMoves,
 }, bookFixture = false) {
   const ui = source => evaluate(cdp, source);
   const click = label => clickButton(cdp, label);
@@ -60,7 +60,7 @@ export async function exerciseGameState(cdp, {
     window.WebSocket = class extends NativeSocket {
       constructor(...args) {
         super(...args);
-        if (String(args[0]).endsWith('/api/engine')) window.engineSocket = this;
+        if (new URL(args[0]).pathname === '/api/engine') window.engineSocket = this;
       }
       send(data) {
         if (this === window.engineSocket) {
@@ -184,7 +184,8 @@ export async function exerciseGameState(cdp, {
       }
       await until(() => textIncludes(result), result);
       assert.equal(ackCount() - before, line.length);
-      assert.ok(frames('received','bestmove').filter(m => m.move).every(m => m.source === 'book'));
+      assert.deepEqual(frames('received','bestmove').filter(m => m.move).map(({ sessionId, move }) => ({ sessionId, move })),
+        nativeBookMoves);
       await stableClocks(flip);
       await assertReplay();
     }
@@ -517,6 +518,27 @@ export async function exerciseGameState(cdp, {
   assert.equal(frames('sent','analyze').length,count);
   assert.equal(ackCount(),0);
   await assertReplay();
+  // Replay delayed deliveries from each retired mode after the replacement
+  // socket is usable. Each real search still has to finish under its own owner.
+  await viewport(1440,900);
+  await click('Fair Play'); await startFair('White'); await waitClock('You');
+  await ui('window.retiredPV()');
+  await hold('opponent'); await play('e2','e4'); await waitHeld();
+  const beforeSwitch = ackCount();
+  await click('Analysis'); await click('Set up'); await setRange(cdp, 'analysis-setup-depth', 2);
+  await click('Load & Analyze');
+  await until(() => ui("!!document.querySelector('[data-analysis-state]')?.dataset.analysisSnapshotFen"), 'new Analysis after Fair Play');
+  await flush();
+  assert.equal(ackCount(), beforeSwitch);
+  await click('Training'); await click('Set up'); await click('White');
+  await setRange(cdp, 'training-review-depth', 2); await click('Start Training');
+  await until(() => ui(`!!document.querySelector('button[aria-label="Request hint"]:enabled')`), 'replacement Training ready for player');
+  await hold('training-result-review'); await play('d2','d4'); await waitHeld();
+  await click('Fair Play'); await startFair('White'); await waitClock('You');
+  await flush(); await plies(0);
+  assert.equal(ackCount(), beforeSwitch);
+  await play('e2','e4'); await plies(2);
+  assert.equal(ackCount(), beforeSwitch + 1);
   cdp.socket.off('message',captureWarning);
   assert.deepEqual(clockWarnings,[]);
   console.log('Chrome passed both colors, timed Flip and recovery, three interrupted application receipts, Training Undo and review recovery, six PGNs and mobile promotion');

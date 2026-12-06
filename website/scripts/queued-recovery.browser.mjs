@@ -41,7 +41,7 @@ export async function exerciseQueuedRecovery(cdp, {
   await cdp.send('Emulation.setDeviceMetricsOverride',{ width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await cdp.send('Page.addScriptToEvaluateOnNewDocument',{ source: `
     window.WebSocket = class extends WebSocket {
-      constructor(...args) { super(...args); if (String(args[0]).endsWith('/api/engine')) window.queueTestSocket = this; }
+      constructor(...args) { super(...args); if (new URL(args[0]).pathname === '/api/engine') window.queueTestSocket = this; }
       set onmessage(listener) {
         if (this !== window.queueTestSocket) { super.onmessage = listener; return; }
         super.onmessage = e => {

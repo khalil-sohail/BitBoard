@@ -1,3 +1,4 @@
+import type { GameMode } from '../types/engine';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
@@ -30,16 +31,22 @@ export function supportedOrigin(req: IncomingMessage, hostname: string, port: nu
 
 export function engineTransport(
   hostname: string, port: number, capacity: number,
-  connect: (ws: WebSocket, id: string) => void,
+  connect: (ws: WebSocket, id: string, mode: GameMode) => void,
   maxPayload = MAX_RAW_MESSAGE_BYTES, now?: () => number,
 ) {
   const server = new WebSocketServer({ noServer: true, maxPayload, perMessageDeflate: false });
   const admit = requestBudget(capacity, 2, now);
   function upgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
+    const url = req.url ?? '';
+    const separator = url.indexOf('?');
+    const query = new URLSearchParams(separator < 0 ? '' : url.slice(separator + 1));
+    const mode = query.get('mode') ?? 'fair';
+    const validMode = mode === 'fair' || mode === 'training' || mode === 'analysis';
     const refusal = !supportedOrigin(req, hostname, port) ? '403 Forbidden'
+      : !validMode || query.getAll('mode').length > 1 ? '400 Bad Request'
       : server.clients.size >= capacity ? '503 Service Unavailable'
       : !admit() ? '429 Too Many Requests' : null;
-    if (refusal) {
+    if (!validMode || refusal) {
       console.warn('Engine upgrade rejected:', refusal);
       socket.once('finish', () => socket.destroy());
       socket.end(`HTTP/1.1 ${refusal}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
@@ -49,7 +56,7 @@ export function engineTransport(
       // ws closes a malformed or oversized stream. Queued sockets also need
       // an error listener until their close event removes their reservation.
       ws.on('error', () => console.warn('Engine WebSocket transport error'));
-      connect(ws, randomUUID());
+      connect(ws, randomUUID(), mode);
     });
   }
   return { server, upgrade };

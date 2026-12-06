@@ -166,6 +166,8 @@ export class EngineConnection {
         this.interrupted(true);
       } else if (data.type === 'released') {
         this.release();
+      } else if (data.type === 'error' && data.code === 'UNSUPPORTED_OPERATION') {
+        this.options.onSearchMessage(data);
       } else if (data.type === 'error' && (this.phase !== 'ready' || data.code === 'ENGINE_INIT_FAILED')) {
         this.interrupted(false);
       } else if (this.phase === 'ready') {

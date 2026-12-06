@@ -40,6 +40,8 @@ try {
   connection.connect(); connection.connect();
   assert.equal(sockets.length, 1);
   sockets[0].receive('queued', { position: 1 });
+  sockets[0].receive('error', { code: 'UNSUPPORTED_OPERATION' });
+  assert.deepEqual(delivered.splice(0), ['error']);
   mock.timers.tick(120_000);
   assert.equal(connection.phase, 'queued');
   initialized(sockets[0]);

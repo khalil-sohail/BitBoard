@@ -1,3 +1,4 @@
+import { Chess } from 'chess.js';
 import { strict as assert } from 'assert';
 import { EventEmitter } from 'events';
 import fs from 'fs';
@@ -53,11 +54,13 @@ async function run(): Promise<void> {
     multiPv: 1, difficulty: 'standard',
   });
   const started = await waitFor(socket, 'search-started');
-  assert.equal(started.positionCommandSent, `position fen ${REPORTED_FEN}`);
-  assert.equal(started.goCommandSent, 'go wtime 7466 btime 119093 winc 0 binc 0');
-  assert.equal(started.expectedSide, 'w');
+  assert.deepEqual(Object.keys(started).sort(), ['type', 'requestId', 'sessionId', 'sessionGeneration', 'positionFen', 'positionKey'].sort());
+  assert.equal(started.positionFen, REPORTED_FEN);
 
   const result = await waitFor(socket, 'bestmove');
+  assert.deepEqual(Object.keys(result).sort(), ['type', 'requestId', 'sessionId', 'sessionGeneration',
+    'positionFen', 'positionKey', 'expectedSide', 'move', 'receivedAt', 'engineDeadlineAt'].sort());
+  assert.equal(result.expectedSide, 'w');
   assert.equal(result.requestId, 54);
   assert.equal(result.positionKey, started.positionKey);
   assert.equal(result.sessionGeneration, started.sessionGeneration);
@@ -73,7 +76,22 @@ async function run(): Promise<void> {
   assert.equal(applied.newFen, validation.newFen);
   assert.equal(socket.messages.filter(message => message.type === 'bestmove').length, 1);
   assert.equal(socket.messages.filter(message => message.type === 'error').length, 0);
+  const board = new Chess(validation.newFen);
+  board.move(board.moves()[0]);
+  socket.request({ type: 'position', requestId: 55, fen: board.fen(), moves: [] });
+  assert.equal((await waitFor(socket, 'position-ready')).positionFen, board.fen());
+  const firstExchange = socket.messages;
+  socket.messages = [];
+  socket.request({ type: 'move', requestId: 56, purpose: 'opponent', fen: board.fen(),
+    moves: [], depth: 2, difficulty: 'standard' });
+  const next = await waitFor(socket, 'bestmove');
+  const oldFen = board.fen();
+  board.move(next.move as string);
+  socket.request({ type: 'resultAck', requestId: 56, positionKey: next.positionKey, applied: true, oldFen, newFen: board.fen() });
+  assert.equal((await waitFor(socket, 'move-applied')).newFen, board.fen());
   socket.close();
+  const analysisFrames = [...firstExchange, ...socket.messages].filter(message => message.type === 'info');
+  assert.equal(analysisFrames.length, 0, JSON.stringify(analysisFrames.slice(-1)));
   console.log(JSON.stringify({
     status: 'passed', requestId: 54, expectedSide: 'w', bestmove: result.move,
     positionKey: result.positionKey, newFen: validation.newFen,

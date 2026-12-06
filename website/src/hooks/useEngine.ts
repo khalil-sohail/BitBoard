@@ -42,9 +42,9 @@ export interface SendMoveOptions {
   trainingPonderEnabled?: boolean;
 }
 
-export function useEngine(restore: () => { fen: string; moves: string[]; positionFen: string; ownBook: boolean }, active: boolean) {
-  const intent = useRef({ restore, active });
-  useLayoutEffect(() => { intent.current = { restore, active }; }, [restore, active]);
+export function useEngine(restore: () => { fen: string; moves: string[]; positionFen: string; ownBook: boolean }, active: boolean, mode: GameMode) {
+  const intent = useRef({ restore, active, mode });
+  useLayoutEffect(() => { intent.current = { restore, active, mode }; }, [restore, active, mode]);
   const connection = useRef<EngineConnection | null>(null);
   const [phase, setPhase] = useState<AcquisitionPhase>('released');
   const [status, setReactStatus] = useState<ConnectionStatus>('disconnected');
@@ -125,7 +125,7 @@ export function useEngine(restore: () => { fen: string; moves: string[]; positio
     const owner = new EngineConnection({
       open: () => {
         const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        return new WebSocket(`${protocol}//${window.location.host}/api/engine`);
+        return new WebSocket(`${protocol}//${window.location.host}/api/engine?mode=${intent.current.mode}`);
       },
       wantsRecovery: () => intent.current.active,
       position: () => intent.current.restore(),
@@ -239,6 +239,10 @@ export function useEngine(restore: () => { fen: string; moves: string[]; positio
             }
             break;
           case 'error':
+            if (data.code === 'UNSUPPORTED_OPERATION') {
+              addToast(data.message, 'warning');
+              break;
+            }
             if (data.code === 'RATE_LIMITED' && data.requestId === undefined) {
               addToast(data.message, 'warning');
               break;

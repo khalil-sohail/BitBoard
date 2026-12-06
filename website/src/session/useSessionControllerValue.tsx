@@ -91,7 +91,7 @@ export function useSessionControllerValue() {
   const restore = useCallback(() => ({
     ...enginePosition(initialFen, moveHistory, displayedPly), positionFen: analysisPositionFen, ownBook,
   }), [analysisPositionFen, displayedPly, initialFen, moveHistory, ownBook]);
-  const { phase, readySocket, reconnect, status, engineInfo, bestMoveResult, terminalCompletion, queuePosition, searchRetryCount, waitingForSessionReady, searchStartedRequestId, searchStartedPositionKey, clockStopSignal, sendMove, newGame, startAnalysis, stopEngine, releaseSession, ownsOpponentReceipt, acknowledgeAppliedEngineMove } = useEngine(restore, gameStatus === 'active');
+  const { phase, readySocket, reconnect, status, engineInfo, bestMoveResult, terminalCompletion, queuePosition, searchRetryCount, waitingForSessionReady, searchStartedRequestId, searchStartedPositionKey, clockStopSignal, sendMove, newGame, startAnalysis, stopEngine, releaseSession, ownsOpponentReceipt, acknowledgeAppliedEngineMove } = useEngine(restore, gameStatus === 'active', gameMode);
   useEffect(() => {
     if (typeof window === 'undefined') return;
     queueMicrotask(() => {

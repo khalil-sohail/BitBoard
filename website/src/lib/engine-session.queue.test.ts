@@ -1,3 +1,4 @@
+import { DEFAULT_START_FEN } from './engine-protocol';
 import { engineResourcePolicy } from './engine-resources';
 import { EventEmitter } from 'events';
 import { ChildProcess, spawn } from 'child_process';
@@ -449,9 +450,18 @@ async function testLifetime() {
       },
     });
     const [active, waiting] = [new MockSocket(), new MockSocket()];
+    const rejectedRequest = Buffer.from(JSON.stringify({ type: 'analyze', purpose: 'analysis',
+      requestId: 7, fen: DEFAULT_START_FEN, depth: 2 }));
     pool.handleConnection(active.asWebSocket(), 'absolute');
+    active.emit('message', rejectedRequest);
+    assert.deepEqual(active.sent.at(-1), { type: 'error', code: 'UNSUPPORTED_OPERATION', requestId: 7,
+      message: 'Operation unavailable in this session mode.' });
     children[0].stdout.write('option name Hash type spin default 32 min 32 max 32\nuciok\nreadyok\n');
     pool.handleConnection(waiting.asWebSocket(), 'idle');
+    const ownership = pool.getDebugState();
+    waiting.emit('message', rejectedRequest);
+    assert.deepEqual(waiting.sent.at(-1), active.messagesOfType('error')[0]);
+    assert.deepEqual(pool.getDebugState(), ownership);
     for (let i = 0; i < 3; i++) {
       mock.timers.tick(30);
       active.emit('message', Buffer.from('{"type":"setoption","name":"OwnBook","value":false}'));
@@ -504,7 +514,7 @@ async function testReadyChildQuit() {
   try {
     pool.handleConnection(first.asWebSocket(), 'first');
     await waitForMessage(first, 'ready');
-    pool.handleConnection(queued.asWebSocket(), 'second');
+    pool.handleConnection(queued.asWebSocket(), 'second', 'analysis');
     children[0].stdin!.write('quit\n');
     await waitForMessage(queued, 'ready');
     assert.equal(first.readyState, WebSocket.CLOSED);

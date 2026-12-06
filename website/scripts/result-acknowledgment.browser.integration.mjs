@@ -1,3 +1,4 @@
+import { engineWireObservations } from './engine-wire-observations.mjs';
 import { exerciseQueuedRecovery, managedChild } from './queued-recovery.browser.mjs';
 import { exerciseGameState, terminalFixtureBook } from './game-state.browser.mjs';
 import assert from 'node:assert/strict';
@@ -16,6 +17,9 @@ const appPort = existingPort ? Number(existingPort) : 31_000 + (process.pid % 1_
 assert.ok(Number.isInteger(appPort) && appPort > 0 && appPort < 65536);
 const runtime = process.argv.find(arg => /^--runtime=(dev|prod)$/.test(arg))?.split('=')[1];
 let ownedServer;
+const wire = engineWireObservations();
+const nativeBookMoves = [];
+
 let debugPort;
 const appUrl = `http://127.0.0.1:${appPort}/`;
 const chromeBinary = process.env.CHROME_BIN || ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/opt/google/chrome/chrome'].find(existsSync);
@@ -73,6 +77,7 @@ function connectCdp(url) {
   let nextId = 0;
   socket.on('message', raw => {
     const message = JSON.parse(String(raw));
+    wire.observe(message);
     if (message.id) {
       const call = pending.get(message.id);
       if (!call) return;
@@ -595,7 +600,8 @@ async function checkManagedHashOverWebSocket() {
         fen, moves: [], depth: 2, multiPv: 1, difficulty: 'standard', ponder: false }));
       await waitFor('bestmove');
       const result = frames.find(frame => frame.type === 'bestmove');
-      assert.equal(result.source, 'search');
+      assert.equal(result.source, undefined);
+      assert.ok(!nativeBookMoves.some(hit => hit.sessionId === result.sessionId));
       const game = new Chess(fen);
       game.move(result.move);
       socket.send(JSON.stringify({ type: 'resultAck', requestId: 2,
@@ -614,6 +620,7 @@ async function run() {
   if (!existingPort) {
     const fixtureEnvironment = {};
     if (process.argv.includes('--book-fixture')) {
+      fixtureEnvironment.DEBUG = 'true';
       fixtureEnvironment.BOOK_PATH = join(profileDir, 'terminal-book.bin');
       writeFileSync(fixtureEnvironment.BOOK_PATH, terminalFixtureBook());
     }
@@ -623,6 +630,17 @@ async function run() {
       env: { ...process.env, NODE_ENV: 'production', PORT: String(appPort), BITBOARD_HOST: '127.0.0.1', ENGINE_PATH: engineBinary, BITBOARD_ENGINE_COUNT: '1', ...fixtureEnvironment },
     });
     ownedServer = server;
+    if (process.argv.includes('--book-fixture')) {
+      let pending = '';
+      server.stdout.on('data', chunk => {
+        const lines = (pending + chunk.toString()).split('\n');
+        pending = lines.pop();
+        for (const line of lines) {
+          const match = /^\[Engine ([^\]]+)\] info string book move (\w+) candidates /.exec(line);
+          if (match) nativeBookMoves.push({ sessionId: match[1], move: match[2] });
+        }
+      });
+    }
     let listening = false;
     server.stdout.on('data', chunk => { if (String(chunk).includes(`Bitboard ${runtime === 'dev' ? 'development' : 'production'} listening`)) listening = true; });
     await waitUntil(() => {
@@ -656,7 +674,7 @@ async function run() {
   await cdp.send('Page.navigate', { url: appUrl });
   await waitUntil(() => messages(cdp, 'received', 'ready').length > 0, 30_000, 'hydrated page and ready engine');
   await waitUntil(() => evaluate(cdp, `document.body?.innerText.includes('Fair Play') ?? false`), 10_000, 'application page');
-  const testGameState = () => exerciseGameState(cdp, { evaluate, clickButton, move, setRange, setTextArea, waitUntil, messages, fairClockState, clockSeconds }, process.argv.includes('--book-fixture'));
+  const testGameState = () => exerciseGameState(cdp, { evaluate, clickButton, move, setRange, setTextArea, waitUntil, messages, fairClockState, clockSeconds, nativeBookMoves }, process.argv.includes('--book-fixture'));
   const testQueue = () => exerciseQueuedRecovery(cdp, {
     appUrl, evaluate, clickButton, move, setTextArea, setRange, clickAnalysisLineCount,
     fairClockState, waitUntil, messages, exerciseFullscreen,
@@ -877,6 +895,12 @@ async function run() {
 
 try {
   await run();
+  console.log('H07 wire', JSON.stringify(wire.counts));
+  assert.ok(wire.counts.fairFrames > 0);
+  assert.equal(wire.counts.restricted, 0);
+  assert.equal(wire.counts.incorrectReceipts, 0);
+  assert.equal(wire.counts.terminalReceipts, 0);
+  assert.equal(wire.counts.positionFailures, 0);
   if (runtime && ownedServer && process.platform === 'linux') {
     const socket = new WebSocket(appUrl.replace('http:', 'ws:') + 'api/engine');
     const seen = [];
