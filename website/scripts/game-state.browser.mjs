@@ -344,8 +344,15 @@ export async function exerciseGameState(cdp, {
     assert.equal(await textIncludes('Next hint'), false);
     assert.ok(await ui("document.querySelector('[aria-labelledby=training-feedback-title]').textContent.includes('after review')"));
     await viewport(1440,900);
-    await until(() => ui(`[...document.querySelectorAll('button')].some(b => b.textContent.includes('Request hint') && !b.disabled)`), 'restored hint eligibility');
-    await click('Request hint'); await until(() => textIncludes('Next hint'), 'new hint');
+    // Undo starts a fresh root review. The engine can become busy between
+    // separate CDP calls that observe eligibility and dispatch the click.
+    await until(() => ui(`(() => {
+      const button = document.querySelector('button[aria-label="Request hint"]:enabled');
+      if (!button) return false;
+      button.click();
+      return true;
+    })()`), 'request an enabled hint after Undo');
+    await until(() => textIncludes('Next hint'), 'new hint');
     const replacement = color === 'White' ? ['d2','d4'] : ['g8','f6'];
     await play(...replacement); await plies(opening + 2);
     assert.notDeepEqual(await history(), [...original, color === 'White' ? 'e4' : 'e5', (await history()).at(-1)]);

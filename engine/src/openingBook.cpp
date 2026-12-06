@@ -67,11 +67,11 @@ std::optional<PieceType> decodePromotion(int promotionCode) {
 bool isOpeningBookEligible(
     bool isPondering,
     bool enabled,
-    size_t historyPlyCount,
+    uint64_t gamePly,
     int maximumDepth
 ) {
     return !isPondering && enabled &&
-           historyPlyCount < static_cast<size_t>(maximumDepth);
+           maximumDepth > 0 && gamePly < static_cast<uint64_t>(maximumDepth);
 }
 
 size_t selectWeightedBookCandidateIndex(
@@ -188,6 +188,7 @@ std::pair<size_t, size_t> OpeningBook::findEntryRange(uint64_t hash) const {
 }
 
 std::optional<Move> OpeningBook::decodePolyGlotMove(uint16_t encodedMove, const Board& board) const {
+    if (encodedMove & 0x8000) return std::nullopt;
     int toFile = encodedMove & 0x7;
     int toRank = (encodedMove >> 3) & 0x7;
     int fromFile = (encodedMove >> 6) & 0x7;
@@ -217,17 +218,22 @@ std::optional<Move> OpeningBook::decodePolyGlotMove(uint16_t encodedMove, const 
         return exact;
     }
 
+    auto findCastle = [&](int from, int to) -> std::optional<Move> {
+        const auto move = findMatch(from, to);
+        return move && move->piece == PieceType::King ? move : std::nullopt;
+    };
+
     if (fromSquare == 4 && toSquare == 7) {
-        return findMatch(4, 6);
+        return findCastle(4, 6);
     }
     if (fromSquare == 4 && toSquare == 0) {
-        return findMatch(4, 2);
+        return findCastle(4, 2);
     }
     if (fromSquare == 60 && toSquare == 63) {
-        return findMatch(60, 62);
+        return findCastle(60, 62);
     }
     if (fromSquare == 60 && toSquare == 56) {
-        return findMatch(60, 58);
+        return findCastle(60, 58);
     }
 
     return std::nullopt;

@@ -17,7 +17,12 @@ Open `http://127.0.0.1:3000`. Development builds the native engine incrementally
 make prod
 ```
 
-Production builds the native engine, standard Next production output and compiled TypeScript server as needed. Both modes use one custom Node server on one port for pages, public/static assets and same-origin `/api/engine`. Each admitted browser session has a native engine child. The existing queue and search limits apply in both modes. After changing compilers or native build flags, run `make clean` before rebuilding. Run the modes separately in one checkout. Stop running servers before cleaning or rebuilding their output.
+Production builds the native engine, standard Next production output and compiled TypeScript server as needed. Both modes use one custom Node server on one port for pages, public/static assets and same-origin `/api/engine`. Each admitted browser session has a native engine child. The existing queue and search limits apply in both modes. Run the modes separately in one checkout. Stop running servers before cleaning or rebuilding their output.
+
+Native Make builds require Python 3 and a GCC-compatible C++ compiler. Make tracks per-object header dependencies and checks the compiler driver, target, preprocessing, compilation and link configuration on each invocation. Change `CXX`, `CPPFLAGS`, `OPT_FLAGS`, `ARCH_FLAGS`, `RELEASE_FLAGS`, `LDFLAGS` or `LDLIBS` on the Make command line. The local `engine/chess-engine.manifest` records input and executable checksums. Candidate and release builds also write a sidecar with their selected header and executable checksums. UCI reports the evaluation profile compiled into the executable. On heterogeneous CPUs, bind repeat builds to the same core class when comparing checksums with `-march=native`. Use a clean build after changing the host CPU with `-march=native`, system headers, compiler backend, linker installation or libraries in place.
+
+UCI `BookDepth` is an exclusive limit in absolute game plies. A FEN at White's first turn has ply 0. Each played halfmove advances the root by one. Fullmove number and side to move recover the same horizon after reconnecting. Clock allocation can also use the last two observed clock-search scores for the moving side. Send `ucinewgame` at game boundaries to clear those observations.
+
 
 | Command | Purpose |
 |---|---|

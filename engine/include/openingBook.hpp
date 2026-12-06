@@ -39,7 +39,7 @@ struct SelectedBookMove {
 [[nodiscard]] bool isOpeningBookEligible(
     bool isPondering,
     bool enabled,
-    size_t historyPlyCount,
+    uint64_t gamePly,
     int maximumDepth
 );
 

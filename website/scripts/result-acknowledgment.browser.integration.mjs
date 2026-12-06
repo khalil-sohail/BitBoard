@@ -584,6 +584,25 @@ async function checkManagedHashOverWebSocket() {
     frames.length = 0;
     socket.send(JSON.stringify({ type: 'newgame' }));
     await waitFor('ready');
+    if (process.argv.includes('--book-fixture')) {
+      // Same Polyglot key as 1.Nf3, restored directly beyond the managed BookDepth.
+      const fen = 'rnbqkbnr/pppppppp/8/8/8/5N2/PPPPPPPP/RNBQKB1R b KQkq - 1 51';
+      socket.send(JSON.stringify({ type: 'setoption', name: 'OwnBook', value: true }));
+      socket.send(JSON.stringify({ type: 'position', fen, moves: [], requestId: 1 }));
+      await waitFor('position-ready');
+      assert.equal(frames.find(frame => frame.type === 'position-ready').positionFen, fen);
+      socket.send(JSON.stringify({ type: 'move', requestId: 2, purpose: 'opponent',
+        fen, moves: [], depth: 2, multiPv: 1, difficulty: 'standard', ponder: false }));
+      await waitFor('bestmove');
+      const result = frames.find(frame => frame.type === 'bestmove');
+      assert.equal(result.source, 'search');
+      const game = new Chess(fen);
+      game.move(result.move);
+      socket.send(JSON.stringify({ type: 'resultAck', requestId: 2,
+        positionKey: result.positionKey, applied: true, oldFen: fen, newFen: game.fen() }));
+      await waitFor('move-applied');
+      console.log('Restored ply 101 confirmed and searched with an available book entry');
+    }
     socket.send(JSON.stringify({ type: 'releaseSession' }));
     await waitFor('released');
   } finally {

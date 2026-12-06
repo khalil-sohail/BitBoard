@@ -22,6 +22,10 @@ using SearchClock = std::chrono::steady_clock;
 extern std::array<std::array<Move, 2>, SearchConstants::MAX_PLY> g_killerMoves;
 extern std::array<std::array<std::array<int, 64>, 64>, 2> g_historyTable;
 extern uint64_t g_nodesSearched;
+// Initialize between joined searches, before UCI can dispatch stop or ponderhit.
+void initializeRootSearch(long long timeLimitMs, bool useDeadline);
+std::pair<Move, Move> searchPreparedRoot(Board& board, int maxDepth, int* outScore,
+                                         bool* completedIteration);
 
 extern std::array<std::array<Move, 64>, 64> g_countermoveTable;
 extern std::array<Move, SearchConstants::MAX_PLY> g_movesPlayed;
