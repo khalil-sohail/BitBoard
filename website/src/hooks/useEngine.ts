@@ -193,6 +193,7 @@ export function useEngine(restore: () => { fen: string; moves: string[]; positio
                 expectedSide: data.expectedSide,
                 purpose,
                 move: data.move,
+                source: data.source,
                 receivedAt: data.receivedAt,
                 engineDeadlineAt: data.engineDeadlineAt,
               };

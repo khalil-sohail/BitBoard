@@ -80,6 +80,11 @@ export async function exerciseQueuedRecovery(cdp, {
     await ui("document.querySelector('[aria-label=\"Go to next move\"]').click()");
     await setRange(cdp, 'live-analysis-depth', 3);
     await clickAnalysisLineCount(cdp, 2);
+    await ui(`window.queueAnnouncement=[...document.querySelectorAll('[role=status]')].find(e=>e.textContent==='Waiting for an engine');
+      window.queueMutations=0; new MutationObserver(records=>window.queueMutations+=records.length).observe(window.queueAnnouncement,{subtree:true,childList:true,characterData:true});
+      window.queueTestSocket.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({type:'queued',position:7})}));`);
+    await until(()=>ui(`document.querySelector('[aria-label="Engine connection"]').textContent.includes('position 7')`), 'visible queue progression');
+    assert.ok(await ui("window.queueAnnouncement.textContent==='Waiting for an engine' && window.queueMutations===0"));
     for (const [w,h] of [[1440,900], [1024,768], [390,844], [844,390]]) {
       await viewport(w,h);
       assert.ok(await ui("document.documentElement.scrollWidth <= innerWidth + 1"));

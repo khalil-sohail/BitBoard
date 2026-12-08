@@ -47,7 +47,7 @@ export function AnalysisSidebar(props: AnalysisSidebarProps) {
     <AnalysisSearchControls depth={props.depth} multiPv={props.multiPv} disabled={props.controlsDisabled} onDepthChange={props.onDepthChange} onMultiPvChange={props.onMultiPvChange} />
     <AnalysisHistoryPanel moves={props.moves} cursorPly={props.cursorPly} onNavigate={props.onNavigate} />
     <AnalysisMetricsPanel snapshot={props.snapshot} info={props.engineInfo} />
-    <OperationalStatus title={presentation.label} description={`${props.connectionStatus === 'queued' && props.queuePosition ? `Queue position ${props.queuePosition}. ` : ''}${presentation.detail}`} tone={presentation.tone === 'error' ? 'error' : presentation.tone === 'working' ? 'working' : presentation.tone === 'stopped' ? 'paused' : 'neutral'} />
+    <OperationalStatus announce={['loading-position', 'reconnecting', 'error'].includes(presentation.state) ? 'off' : 'polite'} title={presentation.label} description={`${props.connectionStatus === 'queued' && props.queuePosition ? `Queue position ${props.queuePosition}. ` : ''}${presentation.detail}`} tone={presentation.tone === 'error' ? 'error' : presentation.tone === 'working' ? 'working' : presentation.tone === 'stopped' ? 'paused' : 'neutral'} />
     <footer><AnalysisActions state={presentation.state} paused={props.paused} onSetup={props.onSetup} onStop={props.onStop} onResume={props.onResume} onReset={props.onReset} onFlip={props.onFlip} /></footer>
     <span className="sr-only">Current position identity: {props.positionFen}</span>
   </div>;

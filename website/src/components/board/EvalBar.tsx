@@ -6,6 +6,8 @@ import { displayScore, evalBarCentipawns } from '../../lib/engine-evaluation';
 export function EvalBar({ evaluation, orientation = 'w' }: { evaluation: NormalizedEvaluation | null, orientation?: 'w' | 'b' }) {
   const evalScore = evalBarCentipawns(evaluation);
 
+  if (evalScore === null) return <div role="img" aria-label={evaluation ? displayScore(evaluation) : 'Position evaluation unavailable'} className="w-5 h-full bg-surface rounded-lg border border-white/10" />;
+
   const fillHeight = (() => {
     if (evaluation?.kind === 'mate') {
       return evaluation.winner === 'white' ? 100 : 0;
@@ -23,7 +25,7 @@ export function EvalBar({ evaluation, orientation = 'w' }: { evaluation: Normali
     : Math.abs(evalScore / 100).toFixed(1);
 
   return (
-    <div aria-label={`Position evaluation, ${evaluation ? displayScore(evaluation) : 'unavailable'}, from White's perspective`} className={`w-5 h-full bg-[hsl(222,30%,14%)] rounded-lg overflow-hidden flex ${orientation === 'w' ? 'flex-col justify-end' : 'flex-col-reverse justify-end'} border border-white/10 relative select-none shadow-lg`}>
+    <div role="img" aria-label={`Position evaluation, ${evaluation ? displayScore(evaluation) : 'unavailable'}, from White's perspective`} className={`w-5 h-full bg-[hsl(222,30%,14%)] rounded-lg overflow-hidden flex ${orientation === 'w' ? 'flex-col justify-end' : 'flex-col-reverse justify-end'} border border-white/10 relative select-none shadow-lg`}>
       {/* Dynamic Fill (White portion) */}
       <div 
         className="relative flex w-full justify-center bg-gradient-to-b from-[#e8e8e8] to-[#d0d0d0] transition-[height] duration-300 ease-in-out motion-reduce:transition-none"

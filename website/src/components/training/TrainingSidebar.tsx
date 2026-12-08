@@ -1,5 +1,6 @@
 "use client";
 
+import type { NormalizedEvaluation } from '@/lib/engine-evaluation';
 import type { Move } from 'chess.js';
 import type { ConnectionStatus } from '@/hooks/useEngine';
 import type { ProgressiveHintView } from '@/lib/training-hint';
@@ -31,7 +32,7 @@ export interface TrainingSidebarProps {
   canRequestHint: boolean;
   moves: Move[];
   grades: GradedMove[];
-  evaluationGraph: { ply: number; score: number }[];
+  evaluationGraph: (NormalizedEvaluation | null)[];
   canUndo: boolean;
   canResign: boolean;
   onRequestHint: () => void;
@@ -76,9 +77,9 @@ export function TrainingSidebar(props: TrainingSidebarProps) {
     <TrainingHistoryPanel moves={props.moves} grades={props.grades} />
     <details className={styles.graphSection} open={presentation.state === 'completed'}>
       <summary>Evaluation history</summary>
-      <EvalGraph data={props.evaluationGraph} />
+      <EvalGraph evaluations={props.evaluationGraph} lastPly={props.moves.length} />
     </details>
-    <OperationalStatus title={presentation.operationalLabel} tone={presentation.tone === 'error' ? 'error' : presentation.tone === 'working' ? 'working' : presentation.tone === 'success' ? 'healthy' : 'neutral'} />
+    <OperationalStatus announce="off" title={presentation.operationalLabel} tone={presentation.tone === 'error' ? 'error' : presentation.tone === 'working' ? 'working' : presentation.tone === 'success' ? 'healthy' : 'neutral'} />
     <footer className={styles.actionFooter}><TrainingActions state={presentation.state} canUndo={props.canUndo && playerCanAct} canResign={props.canResign} onSetup={props.onSetup} onNewGame={props.onNewGame} onUndo={props.onUndo} onFlip={props.onFlip} onResign={props.onResign} /></footer>
   </div>;
 }

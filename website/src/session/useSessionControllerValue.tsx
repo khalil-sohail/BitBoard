@@ -337,7 +337,8 @@ export function useSessionControllerValue() {
 
   // ── Apply engine best move + clock management ────────────────────────────
   const normalizedInfo = useMemo(() => normalizeEngineInfo(engineInfo), [engineInfo]);
-  const displayEngineInfo = normalizedInfo?.purpose === 'training-hint' ? null : normalizedInfo;
+  const displayEngineInfo = normalizedInfo?.purpose === 'training-hint' || (isTraining && normalizedInfo?.rootFen !== fen)
+    ? null : normalizedInfo;
   const latestEngineInfoRef = useRef(normalizedInfo);
   useEffect(() => {
     if (normalizedInfo?.purpose !== 'training-hint') {
@@ -411,10 +412,10 @@ export function useSessionControllerValue() {
 
   useEffect(() => {
     const evaluation = normalizedInfo?.pvs?.[0]?.evaluation ?? null;
-    if (evaluation && normalizedInfo?.rootFen === (isAnalysis ? analysisPositionFen : fen) && normalizedInfo.purpose !== 'training-hint') {
+    if (isTraining && evaluation && normalizedInfo?.purpose === 'training-root-review' && normalizedInfo.rootFen === fen) {
       recordPositionEval(evaluation, displayedPly);
     }
-  }, [analysisPositionFen, displayedPly, fen, isAnalysis, normalizedInfo, recordPositionEval]);
+  }, [displayedPly, fen, isTraining, normalizedInfo, recordPositionEval]);
 
   useEffect(() => {
     const pendingReview = pendingMoveReviewRef.current;
@@ -443,13 +444,7 @@ export function useSessionControllerValue() {
         ? latestEngineInfoRef.current
         : null;
 
-    const rawResultEvaluation = reviewInfo?.pvs?.[0]?.evaluation ?? null;
-    const resultLooksSyntheticBook =
-      pendingReview.moveIndex < 10 &&
-      reviewInfo?.depth === 1 &&
-      rawResultEvaluation?.kind === 'centipawn' &&
-      rawResultEvaluation.value === 0;
-    const resultEvaluation = resultLooksSyntheticBook ? null : rawResultEvaluation;
+    const resultEvaluation = reviewInfo?.pvs?.[0]?.evaluation ?? null;
     const review = gradeMove({
       best: pendingReview.bestEvaluation,
       played: resultEvaluation,
@@ -462,7 +457,7 @@ export function useSessionControllerValue() {
     }
     recordPositionEval(resultEvaluation, pendingReview.moveIndex + 1);
     setLatestTrainingReviewInfo(reviewInfo);
-    dispatchTraining({ type: 'REVIEW_COMPLETED', reviewId: pendingReview.reviewId, available: resultEvaluation !== null });
+    dispatchTraining({ type: 'REVIEW_COMPLETED', reviewId: pendingReview.reviewId, available: review !== null });
     pendingMoveReviewRef.current = null;
   }, [bestMoveResult, normalizedInfo, recordPositionEval, setMoveGrade, status]);
 
@@ -623,7 +618,6 @@ export function useSessionControllerValue() {
       ? latestEngineInfoRef.current
       : null;
     const bestPv = rootInfo?.pvs?.[0];
-    const rootBestMove = bestPv?.pv?.[0];
     const rootEvaluation = bestPv?.evaluation ?? null;
     const legalMoveCount = game.moves({ verbose: true }).length;
     const hintLevelUsed = gameMode === 'training' ? hintLevelUsedForMove(trainingState, fen) : 0;
@@ -639,12 +633,8 @@ export function useSessionControllerValue() {
       if (isTraining && !applied.termination) {
         const reviewId = nextReviewIdRef.current++;
         const uciMove = `${move.from}${move.to}${move.promotion ?? ''}`;
-        const isLikelyBook =
-          moveIndex < 10 &&
-          rootInfo?.depth === 1 &&
-          rootEvaluation?.kind === 'centipawn' &&
-          rootEvaluation.value === 0 &&
-          rootBestMove === uciMove;
+        const isBook = bestMoveResult?.purpose === 'training-root-review' &&
+          bestMoveResult.rootFen === fen && bestMoveResult.source === 'book' && bestMoveResult.move === uciMove;
         pendingMoveReviewRef.current = {
           reviewId,
           moveIndex,
@@ -652,7 +642,7 @@ export function useSessionControllerValue() {
           playerColor,
           legalMoveCount,
           bestEvaluation: rootEvaluation,
-          isBook: isLikelyBook,
+          isBook,
           hintLevelUsed,
           resultRequestId: null,
         };
@@ -979,7 +969,7 @@ export function useSessionControllerValue() {
       hint: trainingHint,
       canRequestHint: hintRequestAvailable,
       currentTurn: turn,
-      analysisInfo: trainingPresentationInfo,
+      analysisInfo: trainingPresentationInfo?.rootFen === fen ? trainingPresentationInfo : null,
     },
     analysis: {
       resetFen: startAnalysisFromDefault,

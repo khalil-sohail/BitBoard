@@ -48,7 +48,7 @@ assert.match(sidebar, /<TrainingAnalysisPanel/);
 assert.match(sidebar, /<TrainingHistoryPanel/);
 assert.match(sidebar, /<TrainingCompletedSummary/);
 
-assert.match(task, /aria-live="polite"/);
+assert.match(task, /aria-live=.*'off' : 'polite'/);
 assert.match(feedback, /latest = grades\.reduce/);
 assert.match(feedback, /<MoveBadge grade=\{latest\.grade\}/);
 assert.match(feedback, /estimated loss/);

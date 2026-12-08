@@ -74,3 +74,16 @@
     padding-top: max(1rem, env(safe-area-inset-top));
   }
 }
+
+/* At high zoom the header and footer can exceed the available height together. */
+@media (max-height: 20rem) {
+  .dialog {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .body {
+    flex: none;
+    overflow: visible;
+  }
+}

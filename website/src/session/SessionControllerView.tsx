@@ -10,6 +10,19 @@ import { SessionSetupHost } from '@/components/setup/SessionSetupHost';
 import { buildAnalysisCompactStatus, buildFairPlayCompactStatus, buildTrainingCompactStatus } from '@/components/responsive/responsive-session.adapters';
 import { useSessionController } from './useSessionController';
 
+// A focused recovery action can disappear after either manual retry or automatic recovery.
+function restoreRecoveryFocus(button: HTMLButtonElement | null) {
+  if (!button) return;
+  return () => {
+    if (document.activeElement !== button) return;
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) {
+        document.querySelector<HTMLButtonElement>('nav[aria-label="Session mode"] [aria-current="page"]')?.focus();
+      }
+    });
+  };
+}
+
 export function SessionControllerView() {
   const session = useSessionController();
   const { mode, lifecycle, board, engine, clocks, setup, training, history, actions } = session;
@@ -33,13 +46,15 @@ export function SessionControllerView() {
       });
 
   const recoveryMessage = {
-    released: '', ready: '', connecting: 'Connecting to engine…', queued: `Waiting for an engine · queue position ${engine.queuePosition ?? '…'}`,
+    released: '', ready: '', connecting: 'Connecting to engine…', queued: 'Waiting for an engine',
     initializing: 'Initializing engine…', synchronizing: 'Restoring position…',
     reconnecting: 'Engine connection lost. Reconnecting…', unavailable: 'Recovery unsuccessful. Your position is preserved.',
   }[engine.phase];
 
   return (
     <>
+      <div className="sr-only" role="status">{lifecycle.isActive && engine.phase !== 'unavailable' && (engine.phase === 'ready' ? 'Engine ready.' : recoveryMessage)}</div>
+      <div className="sr-only" role="alert">{lifecycle.isActive && engine.phase === 'unavailable' && recoveryMessage}</div>
       <ProductAppShell
         mode={mode.value}
         onModeChange={mode.change}
@@ -48,9 +63,9 @@ export function SessionControllerView() {
         compactStatus={compactStatus}
         connectionNotice={lifecycle.isActive && recoveryMessage && (
           <section aria-label="Engine connection" className="flex shrink-0 flex-wrap items-center justify-center gap-x-4 gap-y-1 border-b border-white/10 bg-surface px-3 py-1.5 text-sm text-foreground">
-            <span>{recoveryMessage}</span>
-            {engine.phase === 'unavailable' && <button className="rounded border px-3 py-2 font-semibold" onClick={engine.retry}>Retry connection</button>}
-            <button className="rounded border px-3 py-2" onClick={engine.leave}>Return to setup</button>
+            <span>{recoveryMessage}{engine.phase === 'queued' && ` · queue position ${engine.queuePosition ?? '…'}`}</span>
+            {engine.phase === 'unavailable' && <button ref={restoreRecoveryFocus} className="rounded border px-3 py-2 font-semibold" onClick={engine.retry}>Retry connection</button>}
+            <button ref={restoreRecoveryFocus} className="rounded border px-3 py-2" onClick={engine.leave}>Return to setup</button>
           </section>
         )}
         evaluationBar={engine.showEvaluation ? (

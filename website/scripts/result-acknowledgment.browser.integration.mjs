@@ -1,3 +1,4 @@
+import { exerciseTrainingAccessibility } from './training-accessibility.browser.mjs';
 import { engineWireObservations } from './engine-wire-observations.mjs';
 import { exerciseQueuedRecovery, managedChild } from './queued-recovery.browser.mjs';
 import { exerciseGameState, terminalFixtureBook } from './game-state.browser.mjs';
@@ -674,6 +675,12 @@ async function run() {
   await cdp.send('Page.navigate', { url: appUrl });
   await waitUntil(() => messages(cdp, 'received', 'ready').length > 0, 30_000, 'hydrated page and ready engine');
   await waitUntil(() => evaluate(cdp, `document.body?.innerText.includes('Fair Play') ?? false`), 10_000, 'application page');
+  const testAccessibility = () => exerciseTrainingAccessibility(cdp, { evaluate, clickButton, move, setRange, messages, waitUntil, pressDialogKey, runtime });
+  if (process.argv.includes('--h08-only')) {
+    await testAccessibility();
+    await cdp.send('Page.close');
+    return;
+  }
   const testGameState = () => exerciseGameState(cdp, { evaluate, clickButton, move, setRange, setTextArea, waitUntil, messages, fairClockState, clockSeconds, nativeBookMoves }, process.argv.includes('--book-fixture'));
   const testQueue = () => exerciseQueuedRecovery(cdp, {
     appUrl, evaluate, clickButton, move, setTextArea, setRange, clickAnalysisLineCount,
@@ -883,6 +890,7 @@ async function run() {
   const establishedCounters = { ...counters };
   await testGameState();
   if (ownedServer) await testQueue();
+  await testAccessibility();
   await cdp.send('Page.close');
   console.log(JSON.stringify({
     status: 'passed',
