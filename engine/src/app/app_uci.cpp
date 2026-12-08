@@ -292,7 +292,7 @@ void runUciMode(Board& board, const AppOptions::Options& options) {
     size_t bookSelectionTopN = OPENING_TUNING.selectionTopN;
     auto ensureOpeningBookLoaded = [&]() {
         if (!openingBook.has_value()) {
-            openingBook.emplace(options.bookPath);
+            openingBook.emplace(options.bookPath, options.bookSeed);
             openingBook->load();
             openingBook->setSelectionMode(bookSelectionMode);
             openingBook->setTopN(bookSelectionTopN);
@@ -329,7 +329,8 @@ void runUciMode(Board& board, const AppOptions::Options& options) {
             emit("option name BookSelection type combo default ", openingSelectionModeName(OPENING_TUNING.selectionMode),
                  " var best var weighted var top-n-weighted");
             emit("option name BookSelectionTopN type spin default ", OPENING_TUNING.selectionTopN, " min 1 max 32");
-            emit("option name BookSeed type spin default ", OPENING_TUNING.seed, " min 0 max 2147483647");
+            emit("option name BookSeed type spin default ", options.bookSeed.value_or(OPENING_TUNING.seed),
+                 " min 0 max 2147483647");
             emit("option name MultiPV type spin default 1 min 1 max 8");
             emit("option name Ponder type check default false");
             emit("uciok");

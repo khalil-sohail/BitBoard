@@ -3,8 +3,10 @@
 #include <stdexcept>
 
 #include <cctype>
+#include <chrono>
 #include <filesystem>
 #include <optional>
+#include <random>
 #include <string>
 #include <utility>
 
@@ -196,7 +198,18 @@ std::string parseBookPath(int argc, char* argv[]) {
 
 namespace AppOptions {
 
-Options parseOptions(int argc, char* argv[]) {
+std::uint32_t randomBookSeed() {
+    // Keep the effective starting seed replayable through the existing UCI spin option.
+    constexpr std::uint32_t mask = 0x7fffffffU;
+    try {
+        return std::random_device{}() & mask;
+    } catch (const std::exception&) {
+        // A failed entropy source should still allow local play.
+        return static_cast<std::uint32_t>(std::chrono::steady_clock::now().time_since_epoch().count()) & mask;
+    }
+}
+
+Options parseOptions(int argc, char* argv[], std::uint32_t (*drawBookSeed)()) {
     Options options;
     std::string message;
 
@@ -222,6 +235,10 @@ Options parseOptions(int argc, char* argv[]) {
     options.aiColor = oppositeColor(options.userColor);
     options.searchDepth = parseSearchDepth(argc, argv, message);
     options.mode = parseExecutionMode(argc, argv, message);
+    if (options.mode == ExecutionMode::Cli ||
+        (options.mode == ExecutionMode::Gui && hasFlag(argc, argv, "--random-book-seed"))) {
+        options.bookSeed = drawBookSeed();
+    }
 
     options.message = std::move(message);
     return options;

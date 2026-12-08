@@ -140,6 +140,44 @@ def exercise(path):
         assert engine.returncode == 0
 
 
+def exercise_book_seed(path):
+    start_key = 0x463b96181691fc9c
+    path.write_bytes(entry(start_key, "e2e4") + entry(start_key, "d2d4"))
+    probes = ["position startpos", "go depth 1"] * 16
+    updates = ["uci", "ucinewgame", "setoption name OwnBook value true",
+               "setoption name BookDepth value 30", "setoption name BookSelection value weighted",
+               "setoption name BookSelectionTopN value 1"]
+
+    def run(commands, automatic=False):
+        args = [os.getenv("ENGINE", "./chess-engine"), "--mode=gui", "--managed-hash-mib=1",
+                "--book=" + str(path)]
+        if automatic:
+            args.append("--random-book-seed")
+        result = subprocess.run(args, input="\n".join(["uci", *commands, "quit", ""]),
+                                text=True, capture_output=True, check=True, timeout=10)
+        seeds = re.findall(r"^option name BookSeed type spin default (\d+) min 0 max 2147483647$",
+                           result.stdout, re.MULTILINE)
+        moves = re.findall(r"^bestmove (\w+)$", result.stdout, re.MULTILINE)
+        hits = re.findall(r"^info string book move (\w+) candidates 2 weight 1$",
+                          result.stdout, re.MULTILINE)
+        assert seeds and len(set(seeds)) == 1, seeds
+        assert len(moves) == commands.count("go depth 1") and moves == hits, result.stdout
+        assert set(moves) <= {"e2e4", "d2d4"}, moves
+        return int(seeds[0]), moves
+
+    # Replay the actual automatic seed without any assumption about which moves it picks.
+    seed, automatic = run(probes + updates + probes, automatic=True)
+    profile, replay = run([f"setoption name BookSeed value {seed}"] + probes * 2)
+    assert automatic == replay and profile == 1592594996
+    # Ordinary UCI, including zero and reissuing the same explicit reseed command.
+    for seed in [0, profile, 2147483647]:
+        set_seed = [f"setoption name BookSeed value {seed}"]
+        _, reference = run(set_seed + probes * 2)
+        _, edited = run(set_seed + probes + updates + probes + set_seed + probes, automatic=True)
+        assert edited == reference + reference[:16] and len(set(reference)) == 2
+    print("UCI opening seed replay, option updates and new-game continuity passed")
+
+
 with tempfile.TemporaryDirectory() as directory:
     book_path = Path(directory) / "fixture.bin"
     book_path.write_bytes(b"".join([
@@ -151,4 +189,5 @@ with tempfile.TemporaryDirectory() as directory:
         entry(0xefcd3646ed05f14c, "h8g8"),
     ]))
     exercise(book_path)
+    exercise_book_seed(book_path)
 print("UCI book, game progression and clock score history passed")

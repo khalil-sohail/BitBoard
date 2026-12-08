@@ -333,6 +333,7 @@ async function testProcessReservations(resources: ReturnType<typeof engineResour
     resources, enginePath: process.execPath,
     spawnEngineProcess: (_path, args) => {
       assert.ok(args.includes('--managed-hash-mib=1'));
+      assert.ok(args.includes('--random-book-seed'));
       reservationsAtSpawn.push(pool.getDebugState().reservedMiB);
       const child = new StartingChild();
       children.push(child);

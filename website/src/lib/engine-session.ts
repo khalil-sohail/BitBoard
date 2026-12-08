@@ -422,7 +422,7 @@ export class EnginePoolManager {
       return;
     }
 
-    const args = ['--mode=gui', `--managed-hash-mib=${this.resources.hashMiB}`];
+    const args = ['--mode=gui', '--random-book-seed', `--managed-hash-mib=${this.resources.hashMiB}`];
     if (this.bookPath) args.push(`--book=${this.bookPath}`);
     let resolveClose!: () => void;
     const closed = new Promise<void>(resolve => { resolveClose = resolve; });

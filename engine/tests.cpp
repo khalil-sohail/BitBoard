@@ -1,4 +1,5 @@
 #include "board.hpp"
+#include "app/app_options.hpp"
 #include "tests/position_snapshot.hpp"
 #include <random>
 #include "app/uci_telemetry.hpp"
@@ -927,6 +928,24 @@ void test_opening_book_single_candidate_and_best_are_deterministic() {
     std::optional<SelectedBookMove> selected = multiBook.selectBookMove(board);
     require(selected.has_value(), "Expected best selection");
     require(moveKey(selected->move) == "d2d4", "Best mode should choose highest weight");
+}
+
+void test_opening_book_gameplay_seed_policy() {
+    char executable[] = "chess-engine";
+    char gui[] = "--mode=gui";
+    char automatic[] = "--random-book-seed";
+    char* argv[] = {executable, gui, automatic};
+    static uint32_t draws;
+    draws = 0;
+    const auto source = []() { return draws++; };
+
+    require(!AppOptions::parseOptions(2, argv, source).bookSeed && draws == 0,
+            "Unflagged UCI must use the compiled profile without drawing a seed");
+    const auto terminal = AppOptions::parseOptions(1, argv, source);
+    const auto first = AppOptions::parseOptions(3, argv, source);
+    const auto second = AppOptions::parseOptions(3, argv, source);
+    require(terminal.bookSeed == 0 && first.bookSeed == 1 && second.bookSeed == 2 && draws == 3,
+            "Each human-play launch must draw exactly one seed, including zero");
 }
 
 void test_opening_book_weighted_selector_is_seeded_and_weighted() {
@@ -2195,6 +2214,7 @@ int main(int argc, char** argv) {
         {"Opening book candidates, weights, and duplicates", test_opening_book_parses_candidates_weights_and_duplicates},
         {"Opening book deterministic single/best selection", test_opening_book_single_candidate_and_best_are_deterministic},
         {"Opening book seeded weighted selection", test_opening_book_weighted_selector_is_seeded_and_weighted},
+        {"Opening book gameplay seed policy", test_opening_book_gameplay_seed_policy},
         {"Opening book zero-weight and top-N policy", test_opening_book_zero_weight_and_top_n_policy},
         {"Phase 9 generated opening defaults match production baseline", test_phase9_generated_opening_defaults_match_production_baseline},
         {"Phase 9 OpeningBook generated constructor defaults", test_phase9_opening_book_generated_constructor_defaults},

@@ -50,7 +50,8 @@ struct SelectedBookMove {
 
 class OpeningBook {
 public:
-    explicit OpeningBook(const std::string& bookPath = "openings");
+    explicit OpeningBook(const std::string& bookPath = "openings",
+                         std::optional<uint32_t> seed = std::nullopt);
 
     bool load();
     [[nodiscard]] std::optional<Move> getBookMove(const Board& board) const;

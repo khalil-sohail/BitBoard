@@ -95,6 +95,8 @@ make -C engine test
 
 The engine supports legal move generation, make/unmake, tapered evaluation, alpha-beta search, iterative deepening, transposition tables, Polyglot openings, time controls and UCI. It ships with `builtin-default-v1`. The website README describes the UI and focused tests.
 
+The website, terminal game and bundled Python GUI choose a fresh opening-book seed per native process. Direct UCI launches use the compiled profile seed for reproducible matches and tuning. Pass `--random-book-seed` to opt into automatic initialization with another UCI client. The native UCI handshake reports the starting seed. To replay a sequence, send `setoption name BookSeed value N` with the same candidate pool and move requests. Every explicit seed command restarts the sequence, including zero. Ordinary option updates and `ucinewgame` preserve its state.
+
 Offline tuning is optional. Create `.venv` at the repository root, install `tools/tuning/requirements.txt`, provide private PGNs in `tuning/pgn/` and a reference Stockfish at `tuning/engines/stockfish` (or pass `STOCKFISH=/absolute/path`). Example targets:
 
 ```sh

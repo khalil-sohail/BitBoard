@@ -88,9 +88,9 @@ size_t selectWeightedBookCandidateIndex(
     return candidates.size() - 1;
 }
 
-OpeningBook::OpeningBook(const std::string& bookPath)
+OpeningBook::OpeningBook(const std::string& bookPath, std::optional<uint32_t> seed)
     : m_bookPath(bookPath),
-      m_rng(OPENING_TUNING.seed),
+      m_rng(seed.value_or(OPENING_TUNING.seed)),
       m_selectionMode(static_cast<BookSelectionMode>(OPENING_TUNING.selectionMode)),
       m_topN(OPENING_TUNING.selectionTopN) {
     load();
