@@ -176,6 +176,7 @@ export function trainingReducer(state: TrainingState, event: TrainingEvent): Tra
 
     case 'RECONNECTED':
       if (state.status !== 'connection-lost') return state;
+      if (state.recoverTo.status === 'reviewing-player-move') return state.recoverTo;
       if (!('playerColor' in state.recoverTo)) return { status: 'inactive' };
       return event.turn === state.recoverTo.playerColor
         ? { status: 'waiting-player', playerColor: state.recoverTo.playerColor }
@@ -267,11 +268,9 @@ function currentPlayerColor(state: TrainingState): PlayerColor | undefined {
 }
 
 function recoverableState(state: TrainingState): RecoverableTrainingState {
+  if (state.status === 'resetting' && state.playerColor) return { status: 'initializing', playerColor: state.playerColor };
   if (state.status === 'resetting' || state.status === 'engine-error' || state.status === 'connection-lost') {
     return { status: 'inactive' };
-  }
-  if (state.status === 'reviewing-player-move') {
-    return { status: 'waiting-player', playerColor: state.playerColor };
   }
   if (state.status === 'promotion-pending') {
     return { status: 'waiting-player', playerColor: state.playerColor };

@@ -2,7 +2,7 @@
 
 @theme {
   --color-primary: hsl(142 72% 45%);
-  --color-primary-foreground: hsl(0 0% 100%);
+  --color-primary-foreground: hsl(222 47% 6%);
   --color-secondary: hsl(217 33% 17%);
   --color-accent: hsl(47 96% 53%);
   --color-background: hsl(222 47% 6%);
@@ -10,13 +10,13 @@
   --color-surface-elevated: hsl(217 35% 15%);
   --color-border: hsl(217 25% 20%);
   --color-foreground: hsl(213 27% 84%);
-  --color-muted: hsl(215 16% 56%);
+  --color-muted: hsl(215 16% 65%);
 }
 
 @layer base {
   :root {
     --primary: 142 72% 45%;
-    --primary-foreground: 0 0% 100%;
+    --primary-foreground: 222 47% 6%;
     --secondary: 217 33% 17%;
     --accent: 47 96% 53%;
 
@@ -26,7 +26,7 @@
     --border: 217 25% 20%;
 
     --foreground: 213 27% 84%;
-    --muted: 215 16% 56%;
+    --muted: 215 16% 65%;
 
     --board-light: #EEDCC2;
     --board-dark: #8F694F;

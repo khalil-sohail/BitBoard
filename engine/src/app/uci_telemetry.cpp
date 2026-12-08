@@ -33,7 +33,7 @@ std::optional<std::string> formatScore(int score, ScoreBound bound) {
         output << "score mate " << moves;
     } else if (score <= -SearchConstants::MATE_SCORE + SearchConstants::MAX_PLY &&
                score >= -SearchConstants::MATE_SCORE) {
-        const int moves = std::max(1, (SearchConstants::MATE_SCORE + score + 1) / 2);
+        const int moves = (SearchConstants::MATE_SCORE + score + 1) / 2;
         output << "score mate " << -moves;
     } else if (score > -SearchConstants::MATE_SCORE && score < SearchConstants::MATE_SCORE) {
         output << "score cp " << score;
@@ -62,8 +62,8 @@ std::optional<std::string> formatSearchInfo(
            << " multipv " << multipv
            << " " << *formattedScore
            << " nodes " << nodes
-           << " time " << elapsedMs
-           << " pv";
+           << " time " << elapsedMs;
+    if (!pv.empty()) output << " pv";
     for (const std::string& move : pv) output << " " << move;
     return output.str();
 }

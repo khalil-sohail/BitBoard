@@ -9,7 +9,7 @@ function testPageOwnsSingleEngineHook(): void {
   const page = readSource('src/app/page.tsx');
   const source = readSource('src/session/useSessionControllerValue.tsx');
   const engineHook = readSource('src/hooks/useEngine.ts');
-  const matches = source.match(/useEngine\(\)/g) ?? [];
+  const matches = source.match(/useEngine\(/g) ?? [];
   assert.equal(matches.length, 1);
   assert.equal(page.includes('useEngine('), false);
   assert.ok(page.includes('SessionControllerProvider'));

@@ -85,6 +85,11 @@ export function deriveTrainingPresentation(input: {
   }
 
   if (input.trainingState.status === 'showing-feedback') {
+    if (!input.trainingState.available) return {
+      state: 'feedback-ready', headline: 'Move grade unavailable',
+      instruction: 'The review did not provide enough information to grade this move.',
+      operationalLabel: 'Review finished without a grade', tone: 'normal',
+    };
     return {
       state: 'feedback-ready', headline: 'Feedback ready',
       instruction: 'Use the latest review below before the engine replies.',

@@ -11,20 +11,17 @@ import {
 
 interface UseTrainingHintInput {
   fen: string;
-  uciHistory: string[];
   engineStatus: string;
   trainingState: TrainingState;
   engineInfo: EngineInfo | null;
   dispatchTraining: (event: TrainingEvent) => void;
   startHintAnalysis: (
     fen: string,
-    moves?: string[],
   ) => EngineRequestId | null;
 }
 
 export function useTrainingHint({
   fen,
-  uciHistory,
   engineStatus,
   trainingState,
   engineInfo,
@@ -62,7 +59,7 @@ export function useTrainingHint({
       return;
     }
 
-    const requestId = startHintAnalysis(fen, uciHistory);
+    const requestId = startHintAnalysis(fen);
     if (requestId === null) {
       dispatchTraining({ type: 'HINT_FAILED', fen, message: 'Hint analysis is unavailable.' });
       return;
@@ -71,7 +68,7 @@ export function useTrainingHint({
     pendingRequestRef.current = { requestId, fen };
     consumedInfoRef.current = null;
     dispatchTraining({ type: 'HINT_SEARCH_STARTED', fen, requestId });
-  }, [dispatchTraining, engineInfo, fen, startHintAnalysis, trainingState, uciHistory]);
+  }, [dispatchTraining, engineInfo, fen, startHintAnalysis, trainingState]);
 
   useEffect(() => {
     if (shouldClearHintForFen(trainingState, fen)) {

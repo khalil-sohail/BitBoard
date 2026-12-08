@@ -1,16 +1,16 @@
+import { displayScore, evalBarCentipawns, type NormalizedEvaluation } from '../../lib/engine-evaluation';
 import type { Move } from 'chess.js';
 import type { EngineInfo } from '../../types/engine';
 import type { GradedMove } from '../../types/grades';
 import type { MoveHistoryEntry, PrincipalVariationView } from '../live-data/live-data.types';
-import { storedMoveNotation } from '../live-data/move-notation';
+import { historyEntry } from '../live-data/history-model';
 
 export function buildTrainingHistoryEntries(moves: readonly Move[], grades: readonly GradedMove[]): MoveHistoryEntry[] {
   const gradeMap = new Map(grades.filter(Boolean).map(grade => [grade.moveIndex, grade]));
   return moves.map((move, index) => {
     const grade = gradeMap.get(index);
     return {
-      ply: index + 1,
-      notation: storedMoveNotation(move),
+      ...historyEntry(move, index),
       markers: grade ? [
         { text: grade.grade, accessibleLabel: `grade ${grade.grade}`, tone: gradeTone(grade.grade) },
         ...(grade.hintLevelUsed ? [{ text: `Hint ${grade.hintLevelUsed}`, accessibleLabel: `hint level ${grade.hintLevelUsed} used`, tone: 'hint' as const }] : []),
@@ -35,4 +35,12 @@ function gradeTone(grade: string): 'positive' | 'warning' | 'negative' | 'neutra
   if (grade === 'Inaccuracy') return 'warning';
   if (grade === 'Mistake' || grade === 'Blunder') return 'negative';
   return 'neutral';
+}
+
+export function buildTrainingEvaluationHistory(evaluations: readonly (NormalizedEvaluation | null)[], lastPly: number) {
+  return Array.from({ length: lastPly + 1 }, (_, ply) => {
+    const evaluation = evaluations[ply] ?? null;
+    const cp = evalBarCentipawns(evaluation);
+    return { ply, score: cp === null ? null : Math.max(-10, Math.min(10, cp / 100)), label: displayScore(evaluation) };
+  });
 }

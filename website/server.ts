@@ -23,7 +23,7 @@ async function main() {
   const app = next({ dir, dev, hostname, port });
   const pool = new EnginePoolManager({ enginePath, bookPath, debug, resources: engineResources });
   const transport = engineTransport(hostname, port, engineResources.maxEngines + QUEUE_CAPACITY,
-    (ws, id) => pool.handleConnection(ws, id));
+    (ws, id, mode) => pool.handleConnection(ws, id, mode));
   const wsServer = transport.server;
   let ready = false;
   let closing = false;

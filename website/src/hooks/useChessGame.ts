@@ -1,15 +1,13 @@
 import { useState, useCallback, useEffect, useRef } from 'react';
-import { Chess, Move } from 'chess.js';
-import { PlayerColor } from '../types/engine';
+import { Chess } from 'chess.js';
+import { snapshotGame, undoLastTurn, boardTermination } from '../lib/game-history';
 
 import { parseImportedPgn, validateFen } from '../components/setup/analysis-setup-validation';
 
 export function useChessGame() {
-  const [game, setGame] = useState(new Chess());
-  const [moveHistory, setMoveHistory] = useState<Move[]>([]);
-  // Store UCI moves to send to engine (e.g. e2e4, g1f3)
-  const [uciHistory, setUciHistory] = useState<string[]>([]);
-  
+  const [snapshot, publish] = useState(() => snapshotGame(new Chess()));
+  const { game } = snapshot;
+
   const moveAudioRef = useRef<HTMLAudioElement | null>(null);
   const captureAudioRef = useRef<HTMLAudioElement | null>(null);
   const checkAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -58,98 +56,50 @@ export function useChessGame() {
   }, []);
 
   const makeMove = useCallback((move: { from: string; to: string; promotion?: string }) => {
+    let result;
     try {
-      const gameCopy = new Chess(game.fen());
-      const result = gameCopy.move(move);
-
-      if (result) {
-        setGame(gameCopy);
-        // Append the new move to the existing history — gameCopy was constructed
-        // from fen() so its internal history only contains this single move.
-        setMoveHistory(prev => [...prev, result as Move]);
-
-        const uciMove = result.from + result.to + (result.promotion || '');
-        setUciHistory(prev => [...prev, uciMove]);
-
-        if (gameCopy.isGameOver()) playSound('end');
-        else if (gameCopy.isCheck()) playSound('check');
-        else if (result.flags.includes('c') || result.flags.includes('e')) playSound('capture');
-        else playSound('move');
-
-        return true;
-      }
+      result = game.move(move);
     } catch {
-      return false;
+      return null;
     }
-    return false;
+    const next = snapshotGame(game);
+    publish(next);
+    const termination = boardTermination(game, next.moves);
+    if (termination) playSound('end');
+    else if (game.isCheck()) playSound('check');
+    else if (result.isCapture() || result.isEnPassant()) playSound('capture');
+    else playSound('move');
+    return { move: result, termination };
   }, [game, playSound]);
 
-  const resetGame = useCallback(() => {
-    setGame(new Chess());
-    setMoveHistory([]);
-    setUciHistory([]);
-  }, []);
+  const resetGame = useCallback(() => publish(snapshotGame(new Chess())), []);
 
   const undoMove = useCallback(() => {
-    if (game.history().length < 2) return false;
-
-    const gameCopy = new Chess(game.fen());
-    gameCopy.undo(); // Undo engine move
-    gameCopy.undo(); // Undo player move
-    
-    setGame(gameCopy);
-    setMoveHistory(gameCopy.history({ verbose: true }) as Move[]);
-    setUciHistory(prev => prev.slice(0, -2));
+    if (!undoLastTurn(game)) return false;
+    publish(snapshotGame(game));
     return true;
   }, [game]);
 
-  /**
-   * Load a custom FEN position (Analysis Mode).
-   * Returns true on success, false if the FEN is invalid.
-   */
-  const loadFen = useCallback((fen: string): boolean => {
-    try {
-      if (validateFen(fen)) return false;
-      const newGame = new Chess(fen);
-      setGame(newGame);
-      setMoveHistory([]);
-      setUciHistory([]);
-      return true;
-    } catch {
-      return false;
-    }
+  const loadFen = useCallback((fen: string) => {
+    if (validateFen(fen)) return false;
+    publish(snapshotGame(new Chess(fen.trim())));
+    return true;
   }, []);
 
-  const exportPgn = useCallback((): string => {
-    return game.pgn();
-  }, [game]);
+  const exportPgn = useCallback(() => game.pgn(), [game]);
 
-  const loadPgn = useCallback((pgnString: string): string | false => {
+  const loadPgn = useCallback((pgn: string) => {
     try {
-      const newGame = parseImportedPgn(pgnString);
-      setGame(newGame);
-      const moves = newGame.history({ verbose: true }) as Move[];
-      setMoveHistory(moves);
-      setUciHistory(moves.map(m => m.from + m.to + (m.promotion || '')));
-      
-      return newGame.fen();
+      const next = snapshotGame(parseImportedPgn(pgn));
+      publish(next);
+      return next.fen;
     } catch {
       return false;
     }
   }, []);
 
   return {
-    game,
-    fen: game.fen(),
-    moveHistory,
-    uciHistory,
-    makeMove,
-    resetGame,
-    undoMove,
-    loadFen,
-    exportPgn,
-    loadPgn,
-    isGameOver: game.isGameOver(),
-    turn: game.turn() as PlayerColor
+    ...snapshot, moveHistory: snapshot.moves, turn: game.turn(),
+    makeMove, resetGame, undoMove, loadFen, loadPgn, exportPgn,
   };
 }

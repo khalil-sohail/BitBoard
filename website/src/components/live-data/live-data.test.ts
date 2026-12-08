@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { Chess, type Move } from 'chess.js';
 import { buildFairPlayHistoryEntries } from '../fair-play/fair-play-live-data';
-import { buildTrainingHistoryEntries } from '../training/training-live-data';
+import { buildTrainingEvaluationHistory, buildTrainingHistoryEntries } from '../training/training-live-data';
 import { buildAnalysisHistoryEntries } from '../analysis/analysis-live-data';
 import { formatEvaluation } from './evaluation-format';
 import { groupMoveHistoryEntries } from './history-model';
@@ -38,6 +38,18 @@ function testHistoryAndAdapters(): void {
   const training = buildTrainingHistoryEntries(moves, [{ moveIndex: 0, grade: 'Good', delta: -25, hintLevelUsed: 2 }]);
   assert.deepEqual(training[0].markers?.map(marker => marker.text), ['Good', 'Hint 2']);
   assert.equal(training[1].markers, undefined, 'unreviewed engine moves remain ungraded');
+
+  const custom = new Chess('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR b KQkq - 0 17');
+  const history = buildTrainingHistoryEntries([custom.move('e5'), custom.move('Nf3')], []);
+  assert.deepEqual(history.map(entry => [entry.ply, entry.moveNumber]), [[1,17],[2,18]]);
+  const partial = buildTrainingEvaluationHistory([null, { kind: 'centipawn', value: 0 }], history.length);
+  assert.deepEqual(partial.map(p => [p.ply, p.score, p.label]), [[0,null,'Unavailable'],[1,0,'0.00'],[2,null,'Unavailable']]);
+  assert.deepEqual(buildTrainingEvaluationHistory([], 0), [{ply:0, score:null, label:'Unavailable'}]);
+  const long = buildTrainingEvaluationHistory([{kind:'centipawn',value:1240}, {kind:'mate',winner:'black',plies:6}], 1000);
+  assert.deepEqual(long[0], {ply:0, score:10, label:'+12.40'});
+  assert.deepEqual(long[1], {ply:1, score:-10, label:'-M3'});
+  assert.equal(long.length,1001);
+  assert.ok(long.slice(2).every((point,index) => point.score === null && point.ply === index+2));
 
   const analysis = buildAnalysisHistoryEntries(moves, 2);
   assert.equal(analysis.every(entry => entry.selectable), true);
@@ -77,7 +89,7 @@ function testSharedArchitectureAndSemantics(): void {
   assert.match(history, /aria-current=\{current\}/);
   assert.match(history, /scrollIntoView/);
   assert.match(pv, /<ol/);
-  assert.match(status, /role=\{error \? 'alert' : 'status'\}/);
+  assert.match(status, /error \? 'alert' : 'status'/);
   assert.match(actions, /data-variant=\{action\.variant/);
   assert.match(styles, /overflow-wrap: anywhere/);
   assert.doesNotMatch(shared, /useSessionController\(|useEngine\(|useChessGame\(|resultAck|OpponentMoveApplicationReceipt/);

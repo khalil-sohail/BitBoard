@@ -17,7 +17,12 @@ Open `http://127.0.0.1:3000`. Development builds the native engine incrementally
 make prod
 ```
 
-Production builds the native engine, standard Next production output and compiled TypeScript server as needed. Both modes use one custom Node server on one port for pages, public/static assets and same-origin `/api/engine`. Each admitted browser session has a native engine child. The existing queue and search limits apply in both modes. After changing compilers or native build flags, run `make clean` before rebuilding. Run the modes separately in one checkout. Stop running servers before cleaning or rebuilding their output.
+Production builds the native engine, standard Next production output and compiled TypeScript server as needed. Both modes use one custom Node server on one port for pages, public/static assets and same-origin `/api/engine`. Each admitted browser session has a native engine child. The existing queue and search limits apply in both modes. Run the modes separately in one checkout. Stop running servers before cleaning or rebuilding their output.
+
+Native Make builds require Python 3 and a GCC-compatible C++ compiler. Make tracks per-object header dependencies and checks the compiler driver, target, preprocessing, compilation and link configuration on each invocation. Change `CXX`, `CPPFLAGS`, `OPT_FLAGS`, `ARCH_FLAGS`, `RELEASE_FLAGS`, `LDFLAGS` or `LDLIBS` on the Make command line. The local `engine/chess-engine.manifest` records input and executable checksums. Candidate and release builds also write a sidecar with their selected header and executable checksums. UCI reports the evaluation profile compiled into the executable. On heterogeneous CPUs, bind repeat builds to the same core class when comparing checksums with `-march=native`. Use a clean build after changing the host CPU with `-march=native`, system headers, compiler backend, linker installation or libraries in place.
+
+UCI `BookDepth` is an exclusive limit in absolute game plies. A FEN at White's first turn has ply 0. Each played halfmove advances the root by one. Fullmove number and side to move recover the same horizon after reconnecting. Clock allocation can also use the last two observed clock-search scores for the moving side. Send `ucinewgame` at game boundaries to clear those observations.
+
 
 | Command | Purpose |
 |---|---|
@@ -70,6 +75,16 @@ The engine accepts same-origin HTTP browser upgrades to `/api/engine`. Use the c
 
 Admission limits apply to one server. Unrestricted public access remains unsupported.
 
+## Continuing an interrupted game
+
+Keep the page open. If the connection drops, the engine exits, or its session expires, Bitboard pauses both clocks and preserves the game, move history, playing side, board orientation and completed Training feedback. Recovery requests a fresh engine through the usual FIFO queue. Play resumes after the engine confirms the replayed position. The player's clock resumes on the player's turn. The engine clock resumes when its replacement search starts. Time spent disconnected or queued costs neither side time.
+
+For an active session, automatic retries wait 1, 3 and 8 seconds. **Retry connection** starts another attempt after recovery stops. **Return to setup** cancels acquisition. A session can wait in the queue until a slot opens or you leave. An idle engine session expires after two minutes and an active allocation has a two-hour maximum.
+
+You can browse Analysis history while waiting. A running analysis starts at the latest selected position with the current settings. An explicitly stopped analysis stays stopped. A replacement engine starts with fresh search and ponder state.
+
+The game record lives in the current browser page. Reloading or closing it ends recovery. Account-based recovery, cross-device recovery and durable server-side game storage are unavailable.
+
 ## Engine and offline tuning
 
 ```sh
@@ -79,6 +94,8 @@ make -C engine test
 ```
 
 The engine supports legal move generation, make/unmake, tapered evaluation, alpha-beta search, iterative deepening, transposition tables, Polyglot openings, time controls and UCI. It ships with `builtin-default-v1`. The website README describes the UI and focused tests.
+
+The website, terminal game and bundled Python GUI choose a fresh opening-book seed per native process. Direct UCI launches use the compiled profile seed for reproducible matches and tuning. Pass `--random-book-seed` to opt into automatic initialization with another UCI client. The native UCI handshake reports the starting seed. To replay a sequence, send `setoption name BookSeed value N` with the same candidate pool and move requests. Every explicit seed command restarts the sequence, including zero. Ordinary option updates and `ucinewgame` preserve its state.
 
 Offline tuning is optional. Create `.venv` at the repository root, install `tools/tuning/requirements.txt`, provide private PGNs in `tuning/pgn/` and a reference Stockfish at `tuning/engines/stockfish` (or pass `STOCKFISH=/absolute/path`). Example targets:
 
@@ -96,7 +113,7 @@ Tuning never promotes automatically. The candidate executable for this example i
 
 ## Current limitations
 
-Use the application with trusted local clients. Reconnect behavior, game history/Undo, player ownership on board flip, and some Analysis and native terminal-scoring paths have known defects. Fair Play hides analysis in the interface but still receives engine telemetry. No calibrated Elo, WCAG conformance or production concurrency rating is claimed.
+Use the application with trusted local clients. Training plots evaluations from White’s perspective. Gaps mark positions without an evaluation, and mate scores retain their distance. Training offers a two-ply takeback after a complete turn. Fair Play has no takebacks. Board Flip changes the view. Analysis can inspect earlier positions of completed PGNs. Native terminal scoring has known limitations. The server sends Fair Play sessions the final opponent move and gameplay lifecycle events. Evaluations, principal variations, search statistics and predicted replies stay outside that session protocol. Training receives coaching information and Analysis receives engine variations. Players on a local machine can still consult another session or an external engine. No calibrated Elo, WCAG conformance or production concurrency rating is claimed.
 
 ## Screenshots
 

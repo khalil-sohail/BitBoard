@@ -75,7 +75,7 @@ assert.match(styles, /overflow: visible/);
 assert.match(controller, /fairPlay: \{[\s\S]*searchRetryCount/);
 assert.doesNotMatch(controller.match(/fairPlay: \{([\s\S]*?)\n    \},/)?.[1] ?? '', /displayEngineInfo|evaluation|pvs|depth|nodes/);
 assert.match(engine, /case 'search-retrying':[\s\S]*setSearchRetryCount/);
-assert.match(engine, /isWaitingForNewGameReady = true;[\s\S]*setWaitingForSessionReady\(true\)/);
+assert.match(engine, /const waitingForSessionReady = phase !== 'ready'/);
 assert.match(controller, /acknowledgeAppliedEngineMove/);
 assert.match(controller, /searchStartedPositionKey/);
 assert.match(controller, /releaseSession/);

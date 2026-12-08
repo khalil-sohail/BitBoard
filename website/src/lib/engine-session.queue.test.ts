@@ -1,6 +1,9 @@
+import { DEFAULT_START_FEN } from './engine-protocol';
 import { engineResourcePolicy } from './engine-resources';
 import { EventEmitter } from 'events';
 import { ChildProcess, spawn } from 'child_process';
+import { mock } from 'node:test';
+import { resolve } from 'node:path';
 import { PassThrough } from 'stream';
 import { strict as assert } from 'assert';
 import { WebSocket } from 'ws';
@@ -303,6 +306,7 @@ async function testServerShutdownDrainsWaitersBeforeEngines(): Promise<void> {
   await waitForMessage(active, 'ready');
   pool.handleConnection(queued.asWebSocket(), 'queued');
   await pool.shutdown();
+  assert.equal(active.readyState, WebSocket.CLOSED);
   assert.equal(queued.readyState, WebSocket.CLOSED);
   assert.equal(queued.messagesOfType('ready').length, 0);
   assert.deepEqual(pool.getDebugState(), { reservedMiB: 0, activeIds: [], queuedIds: [] });
@@ -329,6 +333,7 @@ async function testProcessReservations(resources: ReturnType<typeof engineResour
     resources, enginePath: process.execPath,
     spawnEngineProcess: (_path, args) => {
       assert.ok(args.includes('--managed-hash-mib=1'));
+      assert.ok(args.includes('--random-book-seed'));
       reservationsAtSpawn.push(pool.getDebugState().reservedMiB);
       const child = new StartingChild();
       children.push(child);
@@ -435,7 +440,102 @@ async function testQueueCapacity(): Promise<void> {
   await pool.shutdown();
 }
 
+async function testLifetime() {
+  mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  try {
+    const children: StartingChild[] = [];
+    const pool = new EnginePoolManager({
+      enginePath: process.execPath, maxConcurrent: 1, now: Date.now, idleTimeoutMs: 60, sessionMaxMs: 100,
+      spawnEngineProcess: () => {
+        const child = new StartingChild(); children.push(child); return child as unknown as ChildProcess;
+      },
+    });
+    const [active, waiting] = [new MockSocket(), new MockSocket()];
+    const rejectedRequest = Buffer.from(JSON.stringify({ type: 'analyze', purpose: 'analysis',
+      requestId: 7, fen: DEFAULT_START_FEN, depth: 2 }));
+    pool.handleConnection(active.asWebSocket(), 'absolute');
+    active.emit('message', rejectedRequest);
+    assert.deepEqual(active.sent.at(-1), { type: 'error', code: 'UNSUPPORTED_OPERATION', requestId: 7,
+      message: 'Operation unavailable in this session mode.' });
+    children[0].stdout.write('option name Hash type spin default 32 min 32 max 32\nuciok\nreadyok\n');
+    pool.handleConnection(waiting.asWebSocket(), 'idle');
+    const ownership = pool.getDebugState();
+    waiting.emit('message', rejectedRequest);
+    assert.deepEqual(waiting.sent.at(-1), active.messagesOfType('error')[0]);
+    assert.deepEqual(pool.getDebugState(), ownership);
+    for (let i = 0; i < 3; i++) {
+      mock.timers.tick(30);
+      active.emit('message', Buffer.from('{"type":"setoption","name":"OwnBook","value":false}'));
+    }
+    assert.deepEqual(pool.getDebugState().activeIds, ['absolute']);
+    mock.timers.tick(10);
+    assert.equal(active.readyState, WebSocket.CLOSED);
+    assert.equal(active.messagesOfType('session_expired').length, 1);
+    assert.deepEqual(pool.getDebugState(), { reservedMiB: 160, activeIds: [], queuedIds: ['idle'] });
+    children[0].exit(); children[0].close();
+    assert.deepEqual(pool.getDebugState().activeIds, ['idle']);
+    children[1].stdout.write('option name Hash type spin default 32 min 32 max 32\nuciok\nreadyok\n');
+    mock.timers.tick(60);
+    assert.equal(waiting.messagesOfType('session_expired').length, 1);
+    assert.equal(waiting.readyState, WebSocket.CLOSED);
+    children[1].exit(); children[1].close(); children[1].close();
+    await pool.shutdown(); mock.timers.tick(120_000);
+    assert.deepEqual(children.map(child => child.kills), [1, 1]);
+    for (const socket of [active, waiting]) {
+      assert.equal(socket.listenerCount('message'), 0); assert.equal(socket.listenerCount('close'), 0);
+    }
+    assert.deepEqual(pool.getDebugState(), { reservedMiB: 0, activeIds: [], queuedIds: [] });
+  } finally { mock.timers.reset(); }
+}
+
+async function testBookInitializationFailure() {
+  const child = new StartingChild(), client = new MockSocket();
+  const pool = new EnginePoolManager({ enginePath: process.execPath, bookPath: 'fixture.bin',
+    spawnEngineProcess: () => child as unknown as ChildProcess });
+  pool.handleConnection(client.asWebSocket(), 'book');
+  child.stdout.write('option name Hash type spin default 32 min 32 max 32\nuciok\ninfo string Failed to load book: fixture.bin. Falling back to search.\nreadyok\n');
+  assert.equal(client.messagesOfType('ready').length, 0);
+  assert.equal(client.readyState, WebSocket.CLOSED);
+  assert.equal(pool.getDebugState().reservedMiB, 160);
+  child.exit(); child.close(); await pool.shutdown();
+  assert.equal(pool.getDebugState().reservedMiB, 0);
+}
+
+async function testReadyChildQuit() {
+  const timers = () => process.getActiveResourcesInfo().filter(type => type === 'Timeout').length;
+  const baseline = timers();
+  const children: ChildProcess[] = [];
+  const pool = new EnginePoolManager({
+    maxConcurrent: 1, enginePath: resolve('../engine/chess-engine'),
+    spawnEngineProcess: (path, args, options) => {
+      const child = spawn(path, args, options ?? {}); children.push(child); return child;
+    },
+  });
+  const first = new MockSocket(), queued = new MockSocket();
+  try {
+    pool.handleConnection(first.asWebSocket(), 'first');
+    await waitForMessage(first, 'ready');
+    pool.handleConnection(queued.asWebSocket(), 'second', 'analysis');
+    children[0].stdin!.write('quit\n');
+    await waitForMessage(queued, 'ready');
+    assert.equal(first.readyState, WebSocket.CLOSED);
+    assert.equal(first.messagesOfType('error').length, 1);
+    assert.deepEqual(pool.getDebugState(), { reservedMiB: 160, queuedIds: [], activeIds: ['second'] });
+    queued.emit('message', Buffer.from(JSON.stringify({ type: 'analyze', purpose: 'analysis', requestId: 1,
+      fen: 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1', moves: ['e2e4'], depth: 2 })));
+    await waitForMessage(queued, 'bestmove');
+  } finally {
+    first.close(); queued.close(); await pool.shutdown();
+  }
+  assert.equal(timers(), baseline, 'all referenced session timers returned to baseline');
+  assert.ok(children.every(p => p.exitCode !== null || p.signalCode !== null));
+  assert.deepEqual(pool.getDebugState(), { reservedMiB: 0, queuedIds: [], activeIds: [] });
+}
+
 async function run(): Promise<void> {
+  await testLifetime();
+  await testReadyChildQuit();
+  await testBookInitializationFailure();
   await testQueueCapacity();
   await testFailedNativeInitializationReaped();
   const resources = engineResourcePolicy({ BITBOARD_HASH_MIB: '1', BITBOARD_ENGINE_COUNT: '2' });

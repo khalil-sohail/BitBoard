@@ -43,6 +43,7 @@ export interface EngineTerminalCompletion {
 }
 
 export interface EngineBestMoveResult {
+  source?: 'book' | 'search';
   requestId: number;
   rootFen?: string;
   positionFen?: string;

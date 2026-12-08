@@ -78,7 +78,6 @@ export function parseUciInfo(line: string): ParsedInfo | null {
         result.score = value;
 
       } else if (scoreType === 'mate') {
-        if (value === 0) return null;
         result.mate = value;
       } else {
         return null;
@@ -112,6 +111,9 @@ export function parseUciInfo(line: string): ParsedInfo | null {
   if (result.depth === undefined || (result.score === undefined && result.mate === undefined)) {
     return null;
   }
+
+  // Mate zero describes an already-mated root, which has no variation.
+  if (result.mate === 0 && (result.depth !== 0 || result.pv !== undefined || parts.includes('pv'))) return null;
 
   // Default to 1 if the engine doesn't explicitly send multipv
   if (result.multipv === undefined) {

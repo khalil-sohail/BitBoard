@@ -46,17 +46,17 @@ export function deriveFairPlayStatus(input: FairPlayStatusInput): FairPlayStatus
     const position = input.queuePosition === null ? '' : ` — position ${input.queuePosition}`;
     return { state: 'queued', headline: `Waiting in queue${position}`, detail: 'Clocks remain paused while an engine session is assigned.', tone: 'waiting' };
   }
-  if (input.waitingForSessionReady) {
+  if (input.waitingForSessionReady && input.connectionStatus === 'idle') {
     return { state: 'starting', headline: 'Preparing engine session…', detail: 'Clocks remain paused until the new game is ready.', tone: 'waiting' };
   }
   if (input.connectionStatus === 'disconnected') {
-    return { state: 'error', headline: 'Engine connection lost', detail: 'The game clock is paused. Start a new session when the service is available.', tone: 'error' };
+    return { state: 'error', headline: 'Engine connection lost', detail: 'The clocks are paused while the engine reconnects.', tone: 'error' };
   }
   if (input.connectionStatus === 'session_expired') {
-    return { state: 'error', headline: 'Engine session expired', detail: 'The current session is unavailable. Start a new game to continue.', tone: 'error' };
+    return { state: 'error', headline: 'Engine session expired', detail: 'The clocks are paused during engine reacquisition.', tone: 'error' };
   }
   if (input.connectionStatus === 'error') {
-    return { state: 'error', headline: 'Engine session unavailable', detail: 'The game cannot continue through this session.', tone: 'error' };
+    return { state: 'error', headline: 'Engine session unavailable', detail: 'The clocks are paused. Your game record is preserved.', tone: 'error' };
   }
   if (input.connectionStatus === 'result_ready') {
     return { state: 'active', headline: 'Move received, applying…', detail: 'The engine move is being validated and acknowledged.', tone: 'waiting' };

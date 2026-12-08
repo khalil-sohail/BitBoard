@@ -19,7 +19,7 @@ void clearTerminal() {
 namespace AppCli {
 
 void runCliMode(Board& board, const AppOptions::Options& options) {
-    OpeningBook openingBook(options.bookPath);
+    OpeningBook openingBook(options.bookPath, options.bookSeed);
 
     if (openingBook.lineCount() > 0) {
         std::cout << "[System] Opening book loaded: " << openingBook.lineCount() << " moves found.\n";

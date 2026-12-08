@@ -228,6 +228,7 @@ std::vector<Move> Board::generatePseudoLegalMoves() const {
 
         if (usColor == Color::White && from == 4) {
             if ((m_castlingRights & MoveGenConstants::CASTLE_WK) &&
+                hasPiece(usColor, PieceType::Rook, 7) &&
                 !(allOcc & (MoveGenAttacks::squareMask(5) | MoveGenAttacks::squareMask(6))) &&
                 !isSquareAttacked(4, Color::Black) && !isSquareAttacked(5, Color::Black) &&
                 !isSquareAttacked(6, Color::Black)) {
@@ -236,6 +237,7 @@ std::vector<Move> Board::generatePseudoLegalMoves() const {
                 moves.push_back(m);
             }
             if ((m_castlingRights & MoveGenConstants::CASTLE_WQ) &&
+                hasPiece(usColor, PieceType::Rook, 0) &&
                 !(allOcc & (MoveGenAttacks::squareMask(1) | MoveGenAttacks::squareMask(2) |
                             MoveGenAttacks::squareMask(3))) &&
                 !isSquareAttacked(4, Color::Black) && !isSquareAttacked(3, Color::Black) &&
@@ -247,6 +249,7 @@ std::vector<Move> Board::generatePseudoLegalMoves() const {
         }
         if (usColor == Color::Black && from == 60) {
             if ((m_castlingRights & MoveGenConstants::CASTLE_BK) &&
+                hasPiece(usColor, PieceType::Rook, 63) &&
                 !(allOcc & (MoveGenAttacks::squareMask(61) | MoveGenAttacks::squareMask(62))) &&
                 !isSquareAttacked(60, Color::White) && !isSquareAttacked(61, Color::White) &&
                 !isSquareAttacked(62, Color::White)) {
@@ -255,6 +258,7 @@ std::vector<Move> Board::generatePseudoLegalMoves() const {
                 moves.push_back(m);
             }
             if ((m_castlingRights & MoveGenConstants::CASTLE_BQ) &&
+                hasPiece(usColor, PieceType::Rook, 56) &&
                 !(allOcc & (MoveGenAttacks::squareMask(57) | MoveGenAttacks::squareMask(58) |
                             MoveGenAttacks::squareMask(59))) &&
                 !isSquareAttacked(60, Color::White) && !isSquareAttacked(59, Color::White) &&

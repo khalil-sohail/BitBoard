@@ -19,7 +19,8 @@ int main(int argc, char* argv[]) try {
                   << "  --depth=DEPTH    Set search depth for AI. DEPTH must be a positive integer (default: 4)\n"
                   << "  --color=COLOR    Set user color. COLOR can be 'white' or 'black' (default: white)\n"
                   << "  --no-board       Disable displaying the board in CLI mode\n"
-                  << "  --book=PATH      Set path to the opening book (default: ./openings)\n";
+                  << "  --book=PATH      Set path to the opening book (default: ./openings)\n"
+                  << "  --random-book-seed  Choose a fresh opening seed for this UCI process (automatic in CLI)\n";
         return 0;
     }
 

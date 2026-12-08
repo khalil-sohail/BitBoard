@@ -43,9 +43,11 @@ struct ParseResult {
 };
 
 class Board {
+    friend struct PositionSnapshot;
 private:
     struct UndoState {
         std::array<std::array<uint64_t, static_cast<size_t>(PieceType::Count)>, 2> bitboards{};
+        uint64_t hash = 0;
         Color sideToMove = Color::White;
         uint8_t castlingRights = 0;
         int enPassantSquare = -1;
@@ -58,7 +60,11 @@ private:
     Color m_sideToMove = Color::White;
     uint8_t m_castlingRights = 0b1111; // WK WQ BK BQ
     int m_enPassantSquare = -1;
-    int m_savedNullEP = -1;
+    struct NullUndo {
+        size_t historySize;
+        int enPassantSquare;
+    };
+    std::vector<NullUndo> m_nullUndo;
     std::array<int, 2> m_mgScore{};
     std::array<int, 2> m_egScore{};
     int m_gamePhase = 0;
@@ -67,6 +73,7 @@ private:
     std::vector<std::string> m_sanHistory;
     std::vector<UndoState> m_undoStack;
 
+    [[nodiscard]] uint64_t repetitionKey() const;
     void resetEvalStateFromBoard();
     void addPieceEval(Color color, PieceType piece, int square);
     void removePieceEval(Color color, PieceType piece, int square);
@@ -98,6 +105,7 @@ public:
     [[nodiscard]] std::vector<Move> generatePseudoLegalMoves() const;
     [[nodiscard]] std::vector<Move> generatePseudoLegalCaptures() const;
     [[nodiscard]] std::vector<Move> generateLegalMoves() const;
+    [[nodiscard]] bool hasLegalMove(bool inCheck);
     [[nodiscard]] uint64_t perft(int depth) const;
     [[nodiscard]] int evaluate() const;
     [[nodiscard]] int evaluateSideToMove() const;

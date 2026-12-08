@@ -39,7 +39,7 @@ struct SelectedBookMove {
 [[nodiscard]] bool isOpeningBookEligible(
     bool isPondering,
     bool enabled,
-    size_t historyPlyCount,
+    uint64_t gamePly,
     int maximumDepth
 );
 
@@ -50,7 +50,8 @@ struct SelectedBookMove {
 
 class OpeningBook {
 public:
-    explicit OpeningBook(const std::string& bookPath = "openings");
+    explicit OpeningBook(const std::string& bookPath = "openings",
+                         std::optional<uint32_t> seed = std::nullopt);
 
     bool load();
     [[nodiscard]] std::optional<Move> getBookMove(const Board& board) const;

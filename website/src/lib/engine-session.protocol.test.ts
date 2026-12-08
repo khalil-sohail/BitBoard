@@ -1,3 +1,5 @@
+import type { GameMode } from '../types/engine';
+import { Chess } from 'chess.js';
 import { EventEmitter } from 'events';
 import { ChildProcess, SpawnOptions } from 'child_process';
 import path from 'path';
@@ -51,14 +53,16 @@ function acknowledgeAppliedMove(socket: MockSocket, message: ServerMessage): voi
   assert.equal(typeof message.requestId, 'number');
   assert.equal(typeof message.positionKey, 'string');
   assert.equal(typeof message.positionFen, 'string');
-  assert.equal(typeof message.newFen, 'string');
+  const board = new Chess(message.positionFen);
+  board.move(message.move!);
+  if (message.newFen !== undefined) assert.equal(message.newFen, board.fen());
   socket.emitRawMessage(JSON.stringify({
     type: 'resultAck',
     requestId: message.requestId,
     positionKey: message.positionKey,
     applied: true,
     oldFen: message.positionFen,
-    newFen: message.newFen,
+    newFen: board.fen(),
   }));
 }
 
@@ -270,7 +274,7 @@ async function flushEvents(): Promise<void> {
   await new Promise<void>(resolve => setImmediate(resolve));
 }
 
-async function createManualSession(): Promise<{ pool: EnginePoolManager; engine: ManualEngineProcess; socket: MockSocket }> {
+async function createManualSession(mode: GameMode = 'fair'): Promise<{ pool: EnginePoolManager; engine: ManualEngineProcess; socket: MockSocket }> {
   const engine = new ManualEngineProcess();
   const pool = new EnginePoolManager({
     maxConcurrent: 1,
@@ -281,7 +285,7 @@ async function createManualSession(): Promise<{ pool: EnginePoolManager; engine:
   });
   const socket = new MockSocket();
 
-  pool.handleConnection(socket.asWebSocket(), 'manual-session');
+  pool.handleConnection(socket.asWebSocket(), 'manual-session', mode);
   await waitForMessage(socket, 'ready');
   engine.writes.length = 0;
   socket.sent.length = 0;
@@ -290,7 +294,7 @@ async function createManualSession(): Promise<{ pool: EnginePoolManager; engine:
 }
 
 async function createManualSessionFactory(options: Pick<NonNullable<ConstructorParameters<typeof EnginePoolManager>[0]>,
-  'stopAckTimeoutMs' | 'depthSearchWatchdogMs' | 'searchWatchdogToleranceMs' | 'requestBurst' | 'now'> = {}): Promise<{
+  'stopAckTimeoutMs' | 'depthSearchWatchdogMs' | 'searchWatchdogToleranceMs' | 'requestBurst' | 'now'> = {}, mode: GameMode = 'fair'): Promise<{
   pool: EnginePoolManager;
   engines: ManualEngineProcess[];
   socket: MockSocket;
@@ -310,7 +314,7 @@ async function createManualSessionFactory(options: Pick<NonNullable<ConstructorP
   });
   const socket = new MockSocket();
 
-  pool.handleConnection(socket.asWebSocket(), 'watchdog-session');
+  pool.handleConnection(socket.asWebSocket(), 'watchdog-session', mode);
   await waitForMessage(socket, 'ready');
   engines[0].writes.length = 0;
   socket.sent.length = 0;
@@ -560,7 +564,7 @@ async function testInvalidInputDoesNotWriteToEngine(): Promise<void> {
     'setoption name MultiPV value 1',
     'setoption name OwnBook value true',
     'setoption name BookSelection value best',
-    'position fen rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1',
+    'position startpos moves e2e4',
     'go depth 8',
   ]);
 
@@ -568,7 +572,7 @@ async function testInvalidInputDoesNotWriteToEngine(): Promise<void> {
 }
 
 async function testInfoCarriesRequestId(): Promise<void> {
-  const { engine, socket } = await createManualSession();
+  const { engine, socket } = await createManualSession('analysis');
 
   socket.emitRawMessage(JSON.stringify(analysisSearch({ requestId: 10, depth: 2, multiPv: 1 })));
   engine.emitInfo();
@@ -584,7 +588,7 @@ async function testInfoCarriesRequestId(): Promise<void> {
 }
 
 async function testDepthLimitedSearchSuppressesNominalDepthViolation(): Promise<void> {
-  const { engine, socket } = await createManualSession();
+  const { engine, socket } = await createManualSession('analysis');
 
   socket.emitRawMessage(JSON.stringify(analysisSearch({ requestId: 11, depth: 2, multiPv: 1 })));
   await flushEvents();
@@ -601,7 +605,7 @@ async function testDepthLimitedSearchSuppressesNominalDepthViolation(): Promise<
 }
 
 async function testBookBestMoveCarriesExplicitMetadata(): Promise<void> {
-  const { engine, socket } = await createManualSession();
+  const { engine, socket } = await createManualSession('training');
 
   socket.emitRawMessage(JSON.stringify(opponentSearch({ requestId: 12, difficulty: 'standard' })));
   await flushEvents();
@@ -622,7 +626,7 @@ async function testBookBestMoveCarriesExplicitMetadata(): Promise<void> {
 }
 
 async function testStopSwallowsTrailingBestMove(): Promise<void> {
-  const { engine, socket } = await createManualSession();
+  const { engine, socket } = await createManualSession('analysis');
 
   socket.emitRawMessage(JSON.stringify(analysisSearch({ requestId: 1, depth: 2, multiPv: 1 })));
   engine.emitInfo();
@@ -637,7 +641,7 @@ async function testStopSwallowsTrailingBestMove(): Promise<void> {
 }
 
 async function testNewerSearchSupersedesOlderSearch(): Promise<void> {
-  const { engine, socket } = await createManualSession();
+  const { engine, socket } = await createManualSession('analysis');
 
   socket.emitRawMessage(JSON.stringify(analysisSearch({ requestId: 1, depth: 2, multiPv: 1 })));
   socket.emitRawMessage(JSON.stringify(analysisSearch({ requestId: 2, moves: ['e2e4'], depth: 2, multiPv: 1 })));
@@ -661,7 +665,7 @@ async function testNewerSearchSupersedesOlderSearch(): Promise<void> {
 }
 
 async function testTerminalBestMoveCarriesClassification(): Promise<void> {
-  const checkmate = await createManualSession();
+  const checkmate = await createManualSession('analysis');
   checkmate.socket.emitRawMessage(JSON.stringify(analysisSearch({
     requestId: 90,
     fen: '7k/6Q1/7K/8/8/8/8/8 b - - 0 1',
@@ -676,7 +680,7 @@ async function testTerminalBestMoveCarriesClassification(): Promise<void> {
   assert.deepEqual(checkmateBest.terminal, { reason: 'checkmate', winner: 'white' });
   checkmate.socket.close();
 
-  const stalemate = await createManualSession();
+  const stalemate = await createManualSession('analysis');
   stalemate.socket.emitRawMessage(JSON.stringify(analysisSearch({
     requestId: 91,
     fen: '8/8/8/8/8/5kq1/8/7K w - - 0 1',
@@ -690,7 +694,7 @@ async function testTerminalBestMoveCarriesClassification(): Promise<void> {
   assert.deepEqual(stalemateBest.terminal, { reason: 'stalemate' });
   stalemate.socket.close();
 
-  const draw = await createManualSession();
+  const draw = await createManualSession('analysis');
   draw.socket.emitRawMessage(JSON.stringify(analysisSearch({
     requestId: 92,
     fen: '8/8/8/8/8/8/8/K6k w - - 0 1',
@@ -706,7 +710,7 @@ async function testTerminalBestMoveCarriesClassification(): Promise<void> {
 }
 
 async function testTerminalBestMoveClearsSearchAndLaterRequestWorks(): Promise<void> {
-  const { engine, socket } = await createManualSession();
+  const { engine, socket } = await createManualSession('analysis');
 
   socket.emitRawMessage(JSON.stringify(analysisSearch({
     requestId: 93,
@@ -733,7 +737,7 @@ async function testTerminalBestMoveClearsSearchAndLaterRequestWorks(): Promise<v
 }
 
 async function testStaleTerminalBestMoveIsSwallowed(): Promise<void> {
-  const { engine, socket } = await createManualSession();
+  const { engine, socket } = await createManualSession('analysis');
 
   socket.emitRawMessage(JSON.stringify(analysisSearch({ requestId: 95, depth: 2, multiPv: 1 })));
   socket.emitRawMessage(JSON.stringify(analysisSearch({ requestId: 96, moves: ['e2e4'], depth: 2, multiPv: 1 })));
@@ -751,7 +755,7 @@ async function testStaleTerminalBestMoveIsSwallowed(): Promise<void> {
 }
 
 async function testNewGameSwallowsOldBestMove(): Promise<void> {
-  const { engine, socket } = await createManualSession();
+  const { engine, socket } = await createManualSession('analysis');
 
   socket.emitRawMessage(JSON.stringify(analysisSearch({ requestId: 1, depth: 2, multiPv: 1 })));
   socket.emitRawMessage(JSON.stringify({ type: 'newgame' }));
@@ -766,7 +770,7 @@ async function testNewGameSwallowsOldBestMove(): Promise<void> {
 }
 
 async function testReleaseSessionIgnoresProcessOutput(): Promise<void> {
-  const { engine, socket } = await createManualSession();
+  const { engine, socket } = await createManualSession('analysis');
 
   socket.emitRawMessage(JSON.stringify(analysisSearch({ requestId: 1, depth: 2, multiPv: 1 })));
   socket.emitRawMessage(JSON.stringify({ type: 'releaseSession' }));
@@ -779,7 +783,7 @@ async function testReleaseSessionIgnoresProcessOutput(): Promise<void> {
 }
 
 async function testRapidAnalyzeReplacementUsesLatestRequest(): Promise<void> {
-  const { engine, socket } = await createManualSession();
+  const { engine, socket } = await createManualSession('analysis');
 
   socket.emitRawMessage(JSON.stringify(analysisSearch({ requestId: 1, depth: 2, multiPv: 1 })));
   socket.emitRawMessage(JSON.stringify(analysisSearch({ requestId: 2, moves: ['e2e4'], depth: 2, multiPv: 1 })));
@@ -801,7 +805,7 @@ async function testRapidAnalyzeReplacementUsesLatestRequest(): Promise<void> {
 }
 
 async function testSetOptionUsesActiveSessionBeforeSearch(): Promise<void> {
-  const { engine, socket } = await createManualSession();
+  const { engine, socket } = await createManualSession('analysis');
 
   socket.emitRawMessage(JSON.stringify({ type: 'setoption', name: 'OwnBook', value: false }));
   socket.emitRawMessage(JSON.stringify(analysisSearch({ requestId: 20, depth: 2, multiPv: 1 })));
@@ -844,7 +848,7 @@ async function testSetOptionDoesNotLeakAcrossClients(): Promise<void> {
   const firstSocket = new MockSocket();
   const secondSocket = new MockSocket();
 
-  pool.handleConnection(firstSocket.asWebSocket(), 'first');
+  pool.handleConnection(firstSocket.asWebSocket(), 'first', 'analysis');
   pool.handleConnection(secondSocket.asWebSocket(), 'second');
   await waitForMessage(firstSocket, 'ready');
   await waitForMessage(secondSocket, 'ready');
@@ -866,7 +870,7 @@ async function testSetOptionDoesNotLeakAcrossClients(): Promise<void> {
 }
 
 async function testSetOptionQueuesBehindActiveSearch(): Promise<void> {
-  const { engine, socket } = await createManualSession();
+  const { engine, socket } = await createManualSession('analysis');
 
   socket.emitRawMessage(JSON.stringify(analysisSearch({ requestId: 30, depth: 3, multiPv: 1 })));
   socket.emitRawMessage(JSON.stringify({ type: 'setoption', name: 'OwnBook', value: false }));
@@ -907,7 +911,7 @@ async function testNewGameDoesNotResetOwnBookOption(): Promise<void> {
 }
 
 async function testDifficultyProfilesGenerateDistinctOpponentCommands(): Promise<void> {
-  const blitz = await createManualSession();
+  const blitz = await createManualSession('training');
   blitz.socket.emitRawMessage(JSON.stringify(opponentSearch({ requestId: 50, difficulty: 'blitz', multiPv: 3 })));
   await flushEvents();
   assert.deepEqual(blitz.engine.writes.slice(0, 5), [
@@ -919,7 +923,7 @@ async function testDifficultyProfilesGenerateDistinctOpponentCommands(): Promise
   ]);
   blitz.socket.close();
 
-  const standard = await createManualSession();
+  const standard = await createManualSession('training');
   standard.socket.emitRawMessage(JSON.stringify(opponentSearch({ requestId: 51, difficulty: 'standard', multiPv: 3 })));
   await flushEvents();
   assert.deepEqual(standard.engine.writes.slice(0, 6), [
@@ -932,7 +936,7 @@ async function testDifficultyProfilesGenerateDistinctOpponentCommands(): Promise
   ]);
   standard.socket.close();
 
-  const deep = await createManualSession();
+  const deep = await createManualSession('training');
   deep.socket.emitRawMessage(JSON.stringify(opponentSearch({ requestId: 52, difficulty: 'deep', multiPv: 3 })));
   await flushEvents();
   assert.deepEqual(deep.engine.writes.slice(0, 5), [
@@ -946,7 +950,7 @@ async function testDifficultyProfilesGenerateDistinctOpponentCommands(): Promise
 }
 
 async function testReviewAndAnalysisProfilesGenerateStableCommands(): Promise<void> {
-  const { engine, socket } = await createManualSession();
+  const { engine, socket } = await createManualSession('training');
 
   socket.emitRawMessage(JSON.stringify(analysisSearch({
     requestId: 60,
@@ -979,7 +983,7 @@ async function testReviewAndAnalysisProfilesGenerateStableCommands(): Promise<vo
     'setoption name MultiPV value 3',
     'setoption name OwnBook value false',
     'setoption name BookSelection value best',
-    'position fen rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1',
+    'position startpos moves e2e4',
     'go depth 11',
   ]);
 
@@ -987,14 +991,15 @@ async function testReviewAndAnalysisProfilesGenerateStableCommands(): Promise<vo
   await flushEvents();
   engine.writes.length = 0;
 
-  socket.emitRawMessage(JSON.stringify(analysisSearch({
+  const analysis = await createManualSession('analysis');
+  analysis.socket.emitRawMessage(JSON.stringify(analysisSearch({
     requestId: 62,
     purpose: 'analysis',
     depth: 7,
     multiPv: 2,
   })));
   await flushEvents();
-  assert.deepEqual(engine.writes.slice(0, 5), [
+  assert.deepEqual(analysis.engine.writes.slice(0, 5), [
     'setoption name MultiPV value 2',
     'setoption name OwnBook value false',
     'setoption name BookSelection value best',
@@ -1002,9 +1007,9 @@ async function testReviewAndAnalysisProfilesGenerateStableCommands(): Promise<vo
     'go depth 7',
   ]);
 
-  engine.emitBestMove('bestmove d2d4');
+  analysis.engine.emitBestMove('bestmove d2d4');
   await flushEvents();
-  engine.writes.length = 0;
+  analysis.socket.close();
 
   socket.emitRawMessage(JSON.stringify(analysisSearch({
     requestId: 63,
@@ -1025,7 +1030,7 @@ async function testReviewAndAnalysisProfilesGenerateStableCommands(): Promise<vo
 }
 
 async function testResolvedSearchLimitObjectDrivesCommands(): Promise<void> {
-  const { engine, socket } = await createManualSession();
+  const { engine, socket } = await createManualSession('training');
 
   socket.emitRawMessage(JSON.stringify(opponentSearch({
     requestId: 64,
@@ -1049,7 +1054,7 @@ async function testResolvedSearchLimitObjectDrivesCommands(): Promise<void> {
 }
 
 async function testClockBasedOpponentKeepsClockCommand(): Promise<void> {
-  const { engine, socket } = await createManualSession();
+  const { engine, socket } = await createManualSession('training');
 
   socket.emitRawMessage(JSON.stringify(opponentSearch({
     requestId: 70,
@@ -1137,8 +1142,9 @@ async function testPonderHitUsesPonderhitAndRequestOwnership(): Promise<void> {
 
   const infos = messagesOfType(socket, 'info');
   const bestMoves = messagesOfType(socket, 'bestmove');
-  assert.equal(infos.length, 1);
-  assert.equal(infos[0].requestId, 102);
+  assert.deepEqual(infos, []);
+  assert.equal(messagesOfType(socket, 'search-started')[0].requestId, 102);
+  assert.equal(bestMoves[0].ponder, undefined);
   assert.equal(bestMoves.length, 1);
   assert.equal(bestMoves[0].requestId, 102);
   assert.equal(bestMoves[0].move, 'g1f3');
@@ -1186,7 +1192,7 @@ async function testPonderMissStopsSwallowsAndStartsFreshWithoutDuplication(): Pr
   await flushEvents();
 
   assert.equal(messagesOfType(socket, 'bestmove').length, 0);
-  assert.ok(engine.writes.includes('position fen rnbqkbnr/pppp1ppp/4p3/8/3P4/8/PPP1PPPP/RNBQKBNR w KQkq - 0 2'));
+  assert.ok(engine.writes.includes('position startpos moves d2d4 e7e6'));
   assert.equal(engine.writes.filter(line => line.startsWith('go ')).length, 1);
 
   engine.emitBestMove('bestmove c1f4 ponder g8f6');
@@ -1256,7 +1262,7 @@ async function testInvalidIllegalAndUngatedPonderAreIgnored(): Promise<void> {
   assert.equal(trainingLike.engine.writes.some(line => line.startsWith('go ponder')), false);
   trainingLike.socket.close();
 
-  const analysis = await createManualSession();
+  const analysis = await createManualSession('training');
   analysis.socket.emitRawMessage(JSON.stringify(analysisSearch({ requestId: 111, purpose: 'training-hint', depth: 8, multiPv: 1 })));
   await flushEvents();
   analysis.engine.emitBestMove('bestmove d2d4 ponder g8f6');
@@ -1437,7 +1443,7 @@ async function testDuplicateBestMoveLineCompletesOnce(): Promise<void> {
 }
 
 async function testClockSearchLifecycleCarriesBackendTiming(): Promise<void> {
-  const { engine, socket } = await createManualSession();
+  const { engine, socket } = await createManualSession('training');
 
   socket.emitRawMessage(JSON.stringify(opponentSearch({
     requestId: 207,
@@ -1617,7 +1623,7 @@ async function testOldFenMismatchRejectsApplication(): Promise<void> {
   socket.emitRawMessage(JSON.stringify({
     type: 'resultAck', requestId: 81, positionKey: result.positionKey,
     applied: true, oldFen: 'rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR b KQkq - 0 1',
-    newFen: result.newFen,
+    newFen: new Chess(result.positionFen).move(result.move!).after,
   }));
   const failure = await waitForMessage(socket, 'error');
   assert.equal(failure.code, 'MOVE_APPLICATION_FAILED');
@@ -1628,19 +1634,19 @@ async function testOldFenMismatchRejectsApplication(): Promise<void> {
 
 async function testRequestBudget(): Promise<void> {
   let time = 100;
-  const { socket, engines, pool } = await createManualSessionFactory({ requestBurst: 1, now: () => time });
+  const { socket, engines, pool } = await createManualSessionFactory({ requestBurst: 1, now: () => time }, 'training');
   const send = (data: unknown) => socket.emitRawMessage(JSON.stringify(data));
   send(opponentSearch({ depth: 2 }));
   engines[0].emitBestMove('bestmove e2e4');
   acknowledgeAppliedMove(socket, await waitForMessage(socket, 'bestmove'));
   await waitForMessage(socket, 'move-applied');
   const count = engines[0].writes.length;
-  send(analysisSearch({ requestId: 2, depth: 2 }));
+  send(analysisSearch({ purpose: 'training-hint', requestId: 2, depth: 2 }));
   assert.equal(socket.sent.at(-1)?.code, 'RATE_LIMITED');
   assert.equal(socket.sent.at(-1)?.requestId, 2);
   assert.equal(engines[0].writes.length, count);
   time += 125;
-  send(analysisSearch({ requestId: 3, depth: 2 }));
+  send(analysisSearch({ purpose: 'training-hint', requestId: 3, depth: 2 }));
   assert.equal(engines[0].writes.at(-1), 'go depth 2');
   send({ type: 'stop', requestId: 3 });
   assert.equal(engines[0].writes.at(-1), 'stop');
@@ -1649,7 +1655,119 @@ async function testRequestBudget(): Promise<void> {
   await pool.shutdown();
 }
 
+async function testAckInTransitAtDisconnect() {
+  const { engines, socket, pool } = await createManualSessionFactory();
+  socket.emitRawMessage(JSON.stringify(opponentSearch()));
+  engines[0].emitBestMove();
+  const result = await waitForMessage(socket, 'bestmove');
+  const board = new Chess();
+  board.move(result.move!);
+  // The transport accepted this exact applied receipt. Hold delivery to the
+  // old handler until its connection has closed and a new owner is ready.
+  const outbound = [JSON.stringify({ type: 'resultAck', requestId: result.requestId,
+    positionKey: result.positionKey, applied: true, oldFen: result.positionFen, newFen: board.fen() })];
+  const replacement = new MockSocket();
+  pool.handleConnection(replacement.asWebSocket(), 'replacement');
+  socket.close();
+  await waitForMessage(replacement, 'ready');
+  socket.emitRawMessage(outbound.shift()!);
+  assert.equal(messagesOfType(socket, 'move-applied').length, 0);
+  assert.equal(messagesOfType(replacement, 'move-applied').length, 0);
+  replacement.emitRawMessage(JSON.stringify({type: 'position', fen: DEFAULT_START_FEN, moves: ['e2e4'], requestId: 2}));
+  assert.equal((await waitForMessage(replacement, 'position-ready')).positionFen, board.fen());
+  board.move('e5');
+  replacement.emitRawMessage(JSON.stringify(opponentSearch({requestId: 3, moves: ['e2e4','e7e5']})));
+  assert.equal((await waitForMessage(replacement, 'search-started')).positionFen, board.fen());
+  engines[1].emitBestMove('bestmove g1f3');
+  const next = await waitForMessage(replacement, 'bestmove');
+  acknowledgeAppliedMove(replacement, next);
+  assert.equal((await waitForMessage(replacement, 'move-applied')).requestId, 3);
+  assert.equal(messagesOfType(replacement, 'error').length, 0);
+  replacement.close(); await pool.shutdown();
+}
+
+async function testExitDuringOwnedOperation() {
+  for (const purpose of ['opponent', 'awaiting-application', 'training-root-review', 'training-result-review', 'training-hint', 'analysis']) {
+    const mode = purpose === 'analysis' ? 'analysis' : purpose.startsWith('training-') ? 'training' : 'fair';
+    const { engines, socket, pool } = await createManualSessionFactory({}, mode);
+    const child = engines[0];
+    const opponent = purpose === 'opponent' || purpose === 'awaiting-application';
+    socket.emitRawMessage(JSON.stringify(opponent ? opponentSearch() : analysisSearch({ purpose })));
+    await waitForMessage(socket, 'search-started');
+    if (purpose === 'awaiting-application') {
+      child.emitBestMove();
+      await waitForMessage(socket, 'bestmove');
+    }
+    child.exitCode = 1;
+    child.emit('exit', 1, null);
+    const failure = await waitForMessage(socket, 'error');
+    assert.equal(failure.code, 'ENGINE_LOST');
+    assert.equal(socket.readyState, WebSocket.CLOSED);
+    assert.deepEqual(pool.getDebugState(), { activeIds: [], queuedIds: [], reservedMiB: 160 });
+    const count = socket.sent.length;
+    child.emitInfo(); child.emitBestMove(); child.emit('close', 1, null);
+    assert.equal(socket.sent.length, count);
+    await pool.shutdown();
+    assert.deepEqual(pool.getDebugState(), { activeIds: [], queuedIds: [], reservedMiB: 0 });
+  }
+}
+
+async function testFairTerminalPositions() {
+  const { socket, engine, pool } = await createManualSession();
+  const positions = [
+    { fen: '7k/6Q1/7K/8/8/8/8/8 b - - 0 1', moves: [], terminal: { reason: 'checkmate', winner: 'white' } },
+    { fen: '8/8/8/8/8/5kq1/8/7K w - - 0 1', moves: [], terminal: { reason: 'stalemate' } },
+    { fen: DEFAULT_START_FEN, moves: ['g1f3','g8f6','f3g1','f6g8','g1f3','g8f6','f3g1','f6g8'], terminal: { reason: 'draw' } },
+  ];
+  for (const [i, { fen, moves, terminal }] of positions.entries()) {
+    const board = new Chess(fen);
+    for (const move of moves) board.move(move);
+    const requestId = i + 1;
+    socket.emitRawMessage(JSON.stringify(opponentSearch({ requestId, fen, moves })));
+    assert.deepEqual(socket.sent.at(-1), { type: 'bestmove', requestId, move: null,
+      expectedSide: board.turn(), positionFen: board.fen(), terminal });
+  }
+  assert.deepEqual(engine.writes, []);
+  socket.close();
+  await pool.shutdown();
+}
+
+async function testSessionPurposeOwnership() {
+  for (const mode of ['fair', 'training', 'analysis'] as const) {
+    const { pool, socket, engine } = await createManualSession(mode);
+    const request = mode === 'analysis' ? analysisSearch({ depth: 2 }) : opponentSearch({ depth: 2 });
+    socket.emitRawMessage(JSON.stringify(request));
+    const started = await waitForMessage(socket, 'search-started');
+    const writes = [...engine.writes];
+    const reservation = pool.getDebugState();
+    const incompatible = mode === 'analysis' ? [opponentSearch(), analysisSearch({ purpose: 'training-hint' })]
+      : mode === 'training' ? [analysisSearch()] : [
+        ...['training-root-review', 'training-result-review', 'training-hint', 'analysis'].map(purpose => analysisSearch({ purpose })),
+        { type: 'setoption', name: 'MultiPV', value: 3 },
+      ];
+    for (const operation of incompatible) {
+      socket.emitRawMessage(JSON.stringify(operation));
+      assert.equal(socket.sent.at(-1)?.code, 'UNSUPPORTED_OPERATION');
+      assert.deepEqual(engine.writes, writes);
+      assert.deepEqual(pool.getDebugState(), reservation);
+    }
+    engine.emitInfo();
+    engine.emitBestMove();
+    const result = await waitForMessage(socket, 'bestmove');
+    assert.equal(result.requestId, started.requestId);
+    assert.equal(result.positionKey, started.positionKey);
+    assert.equal(messagesOfType(socket, 'info').length, mode === 'fair' ? 0 : 1);
+    if (mode !== 'analysis') acknowledgeAppliedMove(socket, result);
+    socket.close();
+    await pool.shutdown();
+  }
+}
+
 async function run(): Promise<void> {
+  await testFairTerminalPositions();
+  await testSessionPurposeOwnership();
+  await testExitDuringOwnedOperation();
+  await testAckInTransitAtDisconnect();
   await testRequestBudget();
   testJsonBoundary();
   testFenValidation();

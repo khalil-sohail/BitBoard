@@ -4,6 +4,7 @@ import type { NormalizedEvaluation } from '../../lib/engine-evaluation';
 import { formatEvaluation } from '../live-data/evaluation-format';
 
 export type AnalysisSidebarState =
+  | 'terminal'
   | 'idle'
   | 'loading-position'
   | 'starting-analysis'
@@ -24,10 +25,14 @@ export function deriveAnalysisPresentation(input: {
   lifecycle: 'idle' | 'active' | 'completed';
   connectionStatus: ConnectionStatus;
   paused: boolean;
+  terminal?: string | null;
   snapshot: AnalysisSnapshot | null;
 }): AnalysisPresentation {
   if (input.lifecycle === 'idle') {
     return { state: 'idle', label: 'Ready to analyze', detail: 'Choose a source position to begin.', tone: 'normal' };
+  }
+  if (input.terminal) {
+    return { state: 'terminal', label: input.terminal, detail: 'Select an earlier position to analyze the game.', tone: 'normal' };
   }
   if (input.connectionStatus === 'error' || input.connectionStatus === 'session_expired') {
     return { state: 'error', label: 'Engine unavailable', detail: 'The current position is preserved. Retry or choose another position.', tone: 'error' };

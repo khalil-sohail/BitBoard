@@ -48,7 +48,7 @@ export function buildTrainingCompactStatus(input: {
 }
 
 export function buildAnalysisCompactStatus(input: {
-  lifecycle: 'idle' | 'active' | 'completed'; connectionStatus: ConnectionStatus; paused: boolean;
+  lifecycle: 'idle' | 'active' | 'completed'; connectionStatus: ConnectionStatus; paused: boolean; terminal?: string | null;
   snapshot: AnalysisSnapshot | null;
 }): CompactSessionStatus {
   const presentation = deriveAnalysisPresentation(input);

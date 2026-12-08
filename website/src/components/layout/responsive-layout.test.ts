@@ -37,7 +37,7 @@ assert.match(controllerView, /onModeChange=\{mode\.change\}/);
 assert.match(controller, /const isAnalysis/);
 assert.match(controller, /const isTraining/);
 assert.match(controller, /const showClock/);
-assert.equal((controller.match(/useEngine\(\)/g) ?? []).length, 1);
+assert.equal((controller.match(/useEngine\(/g) ?? []).length, 1);
 assert.match(page, /SessionControllerProvider/);
 assert.doesNotMatch(shell + workspace + board + sidebar + navigation + responsive, /useEngine\(|useChessGame\(|useChessClock\(/);
 

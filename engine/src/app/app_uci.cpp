@@ -52,12 +52,14 @@ constexpr const char* openingSelectionModeName(Tuning::BookSelectionMode mode) {
 
 namespace AppUci {
 
-std::atomic<int> g_lastSearchScore{0};
-std::atomic<int> g_prevSearchScore{0};
-std::atomic<bool> g_hasOneScore{false};
-std::atomic<bool> g_hasTwoScores{false};
+struct ScoreHistory {
+    std::optional<int> previous;
+    std::optional<int> last;
+};
 
+static std::atomic<bool> searchCancelled{false};
 static long long g_ponderHitTimeLimitMs = 0;
+static bool ponderUsesDeadline = false;
 static std::atomic<bool> g_isPondering{false};
 
 enum class SearchLimitMode {
@@ -252,7 +254,8 @@ static ParseGoResult parseGoCommand(const std::string& input) {
 static std::thread g_searchThread;
 
 static void stopSearch() {
-    g_isPondering.store(false, std::memory_order_relaxed);
+    searchCancelled.store(true);
+    g_isPondering.store(false);
     if (searchStopReason.load(std::memory_order_relaxed) == SearchStopReason::None) {
         searchStopReason.store(SearchStopReason::ExternalStop, std::memory_order_relaxed);
     }
@@ -272,7 +275,8 @@ void runUciMode(Board& board, const AppOptions::Options& options) {
         UciTelemetry::writeLine(line.str());
     };
     
-    int base_fullmove = 1;
+    std::uint64_t gamePly = 0;
+    ScoreHistory scores[2];
 
     // Ensure a clean initial state on startup
     SearchInternal::initLMR();
@@ -288,7 +292,7 @@ void runUciMode(Board& board, const AppOptions::Options& options) {
     size_t bookSelectionTopN = OPENING_TUNING.selectionTopN;
     auto ensureOpeningBookLoaded = [&]() {
         if (!openingBook.has_value()) {
-            openingBook.emplace(options.bookPath);
+            openingBook.emplace(options.bookPath, options.bookSeed);
             openingBook->load();
             openingBook->setSelectionMode(bookSelectionMode);
             openingBook->setTopN(bookSelectionTopN);
@@ -325,7 +329,8 @@ void runUciMode(Board& board, const AppOptions::Options& options) {
             emit("option name BookSelection type combo default ", openingSelectionModeName(OPENING_TUNING.selectionMode),
                  " var best var weighted var top-n-weighted");
             emit("option name BookSelectionTopN type spin default ", OPENING_TUNING.selectionTopN, " min 1 max 32");
-            emit("option name BookSeed type spin default ", OPENING_TUNING.seed, " min 0 max 2147483647");
+            emit("option name BookSeed type spin default ", options.bookSeed.value_or(OPENING_TUNING.seed),
+                 " min 0 max 2147483647");
             emit("option name MultiPV type spin default 1 min 1 max 8");
             emit("option name Ponder type check default false");
             emit("uciok");
@@ -342,9 +347,8 @@ void runUciMode(Board& board, const AppOptions::Options& options) {
             stopSearch();
             board.reset();
             board.clearSanHistory();
-            base_fullmove = 1;
-            g_hasOneScore.store(false, std::memory_order_relaxed);
-            g_hasTwoScores.store(false, std::memory_order_relaxed);
+            gamePly = 0;
+            scores[0] = scores[1] = {};
             SearchInternal::clearTT();
             SearchInternal::clearKillers();
             SearchInternal::clearHistory();
@@ -358,10 +362,12 @@ void runUciMode(Board& board, const AppOptions::Options& options) {
 
         // ── ponderhit ────────────────────────────────────────────────────────
         else if (input.rfind("ponderhit", 0) == 0) {
-            g_isPondering.store(false, std::memory_order_relaxed);
+            if (!g_isPondering.load()) continue;
             // Switch the already-running search thread from infinite ponder time
             // to the actual calculated time limit.
-            allocatedTimeMs.store(AppUci::g_ponderHitTimeLimitMs, std::memory_order_relaxed);
+            allocatedTimeMs.store(g_ponderHitTimeLimitMs);
+            deadlineActive.store(ponderUsesDeadline);
+            g_isPondering.store(false);
         }
 
         // ── setoption ────────────────────────────────────────────────────────
@@ -465,11 +471,8 @@ void runUciMode(Board& board, const AppOptions::Options& options) {
                 if (token == "startpos") {
                     board.reset();
                     board.clearSanHistory();
-                    base_fullmove = 1;
-                    g_hasOneScore.store(false, std::memory_order_relaxed);
-                    g_hasTwoScores.store(false, std::memory_order_relaxed);
+                    gamePly = 0;
                 } else if (token == "fen") {
-                    base_fullmove = 1;
                     std::string fen;
                     std::vector<std::string> fenTokens;
                     for (int i = 0; i < 6 && iss >> token && token != "moves"; ++i) {
@@ -477,16 +480,15 @@ void runUciMode(Board& board, const AppOptions::Options& options) {
                         fen += token;
                         fenTokens.push_back(token);
                     }
-                    if (fenTokens.size() == 6) {
-                        try { base_fullmove = std::max(1, std::stoi(fenTokens[5])); } catch(...) {}
-                    }
-                    if (!fen.empty() && !board.loadFEN(fen)) {
+                    const auto fullmove = fenTokens.size() == 6
+                        ? parseStrictInteger<int>(fenTokens[5]) : std::optional<int>(1);
+                    Board replacement;
+                    if (!fullmove || *fullmove < 1 || !replacement.loadFEN(fen)) {
                         emit("info string Invalid FEN: ", fen);
-                    } else if (!fen.empty()) {
-                        board.clearSanHistory();
-                        g_hasOneScore.store(false, std::memory_order_relaxed);
-                        g_hasTwoScores.store(false, std::memory_order_relaxed);
+                        continue;
                     }
+                    board = std::move(replacement);
+                    gamePly = 2ULL * (*fullmove - 1) + (board.sideToMove() == Color::Black);
                 }
             }
 
@@ -498,6 +500,7 @@ void runUciMode(Board& board, const AppOptions::Options& options) {
                     ParseResult parsed = board.parseMove(moveToken);
                     if (parsed.move.has_value() && board.applyMove(*parsed.move)) {
                         board.recordSanMove(moveToken);
+                        ++gamePly;
                     }
                 }
             }
@@ -539,7 +542,7 @@ void runUciMode(Board& board, const AppOptions::Options& options) {
                 isOpeningBookEligible(
                     localPonder,
                     useOpeningBook,
-                    board.sanHistory().size(),
+                    gamePly,
                     maximumBookDepth
                 )) {
                 std::optional<SelectedBookMove> bookMove = openingBook->selectBookMove(board);
@@ -574,6 +577,7 @@ void runUciMode(Board& board, const AppOptions::Options& options) {
                 ? goCommand.whiteIncrementMs.value_or(0)
                 : goCommand.blackIncrementMs.value_or(0);
 
+            auto& history = scores[whiteToMove ? 0 : 1];
             long long timeLimitMs = 2000;
             bool useDeadline = false;
             if (goCommand.mode == SearchLimitMode::Infinite) {
@@ -588,17 +592,21 @@ void runUciMode(Board& board, const AppOptions::Options& options) {
                 timeLimitMs = 999'999'999LL;
             } else if (goCommand.mode == SearchLimitMode::Clock) {
                 useDeadline = true;
-                int move_number = base_fullmove + (board.sanHistory().size() / 2);
+                const int move_number = std::min<std::uint64_t>(gamePly / 2 + 1, std::numeric_limits<int>::max());
                 const TimeManagement::ClockBudget budget =
                     TimeManagement::calculateClockBudget(
                         timeLeft,
                         increment,
                         move_number,
                         goCommand.movesToGo,
-                        g_hasTwoScores.load(std::memory_order_relaxed),
-                        g_lastSearchScore.load(std::memory_order_relaxed),
-                        g_prevSearchScore.load(std::memory_order_relaxed)
+                        history.previous.has_value(),
+                        history.last.value_or(0),
+                        history.previous.value_or(0)
                     );
+                emit("info string clock gamePly ", gamePly, " scoreSamples ",
+                     int(history.last.has_value()) + int(history.previous.has_value()),
+                     " instability ", budget.instabilityApplied, " softBudgetMs ", budget.softBudgetMs,
+                     " hardBudgetMs ", budget.hardBudgetMs);
                 timeLimitMs = budget.timeLimitMs;
             }
 
@@ -607,7 +615,8 @@ void runUciMode(Board& board, const AppOptions::Options& options) {
                 // Ponder elapsed time is intentionally counted from the
                 // original go ponder command.  ponderhit restores this real
                 // budget instead of granting a fresh post-hit budget.
-                AppUci::g_ponderHitTimeLimitMs = realTimeLimitMs;
+                g_ponderHitTimeLimitMs = realTimeLimitMs;
+                ponderUsesDeadline = useDeadline;
                 timeLimitMs = 999'999'999LL;                      // Override for infinite ponder
                 g_isPondering.store(true, std::memory_order_relaxed);
             } else {
@@ -621,23 +630,15 @@ void runUciMode(Board& board, const AppOptions::Options& options) {
             // new 'position' commands without touching the search's board copy.
             Board boardCopy = board;
 
-            g_searchThread = std::thread([boardCopy = std::move(boardCopy),
-                                          maxDepthToSearch,
-                                          timeLimitMs,
-                                          realTimeLimitMs,
-                                          useDeadline,
-                                          localPonder]() mutable {
+            searchCancelled.store(false);
+            SearchInternal::initializeRootSearch(timeLimitMs, useDeadline && !localPonder);
+            g_searchThread = std::thread([boardCopy = std::move(boardCopy), maxDepthToSearch,
+                                          clockSearch = goCommand.mode == SearchLimitMode::Clock,
+                                          &history]() mutable {
                 int searchScore = 0;
-                const long long effectiveTimeLimitMs =
-                    (localPonder && !g_isPondering.load(std::memory_order_relaxed))
-                        ? realTimeLimitMs
-                        : timeLimitMs;
-                auto [bestMove, ponderMove] = findBestMove(
-                    boardCopy,
-                    maxDepthToSearch,
-                    effectiveTimeLimitMs,
-                    &searchScore,
-                    useDeadline && !localPonder
+                bool completedIteration = false;
+                auto [bestMove, ponderMove] = SearchInternal::searchPreparedRoot(
+                    boardCopy, maxDepthToSearch, &searchScore, &completedIteration
                 );
 
                 const auto searchElapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -646,20 +647,11 @@ void runUciMode(Board& board, const AppOptions::Options& options) {
                 std::ostringstream timeInfo;
                 timeInfo << "info string time stopReason "
                          << searchStopReasonName(searchStopReason.load(std::memory_order_relaxed))
-                         << " hardBudgetMs " << effectiveTimeLimitMs
+                         << " hardBudgetMs " << allocatedTimeMs.load()
                          << " searchElapsedMs " << searchElapsedMs
                          << " deadlineChecks " << deadlineChecks.load(std::memory_order_relaxed)
                          << " lastDeadlineCheckMs " << lastDeadlineCheckElapsedMs.load(std::memory_order_relaxed);
                 UciTelemetry::writeLine(timeInfo.str());
-
-                if (!g_isPondering.load(std::memory_order_relaxed)) {
-                    if (g_hasOneScore.load(std::memory_order_relaxed)) {
-                        g_prevSearchScore.store(g_lastSearchScore.load(std::memory_order_relaxed), std::memory_order_relaxed);
-                        g_hasTwoScores.store(true, std::memory_order_relaxed);
-                    }
-                    g_lastSearchScore.store(searchScore, std::memory_order_relaxed);
-                    g_hasOneScore.store(true, std::memory_order_relaxed);
-                }
 
                 std::string bestMoveText = "0000";
                 if (bestMove.from >= 0 && bestMove.to >= 0) {
@@ -674,11 +666,13 @@ void runUciMode(Board& board, const AppOptions::Options& options) {
                 // If findBestMove returned early (1 legal move, mate found, max depth),
                 // we must NOT print bestmove if we are still supposed to be pondering.
                 // Block here until the main thread sends ponderhit or stop.
-                while (g_isPondering.load(std::memory_order_relaxed) && 
-                       !timeAborted.load(std::memory_order_relaxed)) {
+                while (g_isPondering.load()) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 }
-
+                if (clockSearch && completedIteration && !searchCancelled.load()) {
+                    history.previous = history.last;
+                    history.last = searchScore;
+                }
                 UciTelemetry::writeLine(line);
             });
         }

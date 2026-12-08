@@ -1,4 +1,5 @@
-import { useState, useRef, useCallback, useEffect } from 'react';
+import { EngineConnection, type AcquisitionPhase } from '../lib/engine-connection';
+import { useState, useRef, useCallback, useEffect, useLayoutEffect } from 'react';
 import type { EngineBestMoveResult, EngineInfo, EngineTerminalCompletion, GameMode } from '../types/engine';
 import { useToast } from '../components/ui/Toast';
 import { EngineRequestId, shouldAcceptSearchResponse } from '../lib/engine-response-filter';
@@ -11,6 +12,11 @@ import {
 } from '../lib/engine-result-ownership';
 
 export type ConnectionStatus = 'connecting' | 'queued' | 'idle' | 'thinking' | 'analyzing' | 'result_ready' | 'disconnected' | 'session_expired' | 'error';
+
+const acquisitionStatus: Record<AcquisitionPhase, ConnectionStatus> = {
+  released: 'disconnected', connecting: 'connecting', queued: 'queued', initializing: 'connecting',
+  synchronizing: 'connecting', ready: 'idle', reconnecting: 'disconnected', unavailable: 'error',
+};
 
 export interface SendMoveOptions {
   /** Remaining white clock time in ms (0 = no time control). */
@@ -36,14 +42,18 @@ export interface SendMoveOptions {
   trainingPonderEnabled?: boolean;
 }
 
-export function useEngine() {
+export function useEngine(restore: () => { fen: string; moves: string[]; positionFen: string; ownBook: boolean }, active: boolean, mode: GameMode) {
+  const intent = useRef({ restore, active, mode });
+  useLayoutEffect(() => { intent.current = { restore, active, mode }; }, [restore, active, mode]);
+  const connection = useRef<EngineConnection | null>(null);
+  const [phase, setPhase] = useState<AcquisitionPhase>('released');
   const [status, setReactStatus] = useState<ConnectionStatus>('disconnected');
   const [engineInfo, setEngineInfo] = useState<EngineInfo | null>(null);
   const [terminalCompletion, setTerminalCompletion] = useState<EngineTerminalCompletion | null>(null);
   const [bestMoveResult, setBestMoveResult] = useState<EngineBestMoveResult | null>(null);
   const [queuePosition, setQueuePosition] = useState<number | null>(null);
   const [searchRetryCount, setSearchRetryCount] = useState<number | null>(null);
-  const [waitingForSessionReady, setWaitingForSessionReady] = useState(false);
+  const waitingForSessionReady = phase !== 'ready';
   const nextRequestIdRef = useRef<EngineRequestId>(1);
   const activeRequestIdRef = useRef<EngineRequestId | null>(null);
   const activeRootFenRef = useRef<string | null>(null);
@@ -59,17 +69,14 @@ export function useEngine() {
   const [clockStopSignal, setClockStopSignal] = useState(0);
 
   // Track state internally to avoid stale closures in WS message handlers
-  const stateRef = useRef({
-    status: 'disconnected' as ConnectionStatus,
-    isWaitingForNewGameReady: false,
-  });
+  const statusRef = useRef<ConnectionStatus>('disconnected');
 
   const setStatus = useCallback((s: ConnectionStatus) => {
-    stateRef.current.status = s;
+    statusRef.current = s;
     setReactStatus(s);
   }, []);
 
-  const ws = useRef<WebSocket | null>(null);
+  const readySocket = useCallback(() => connection.current?.readySocket ?? null, []);
   const { addToast } = useToast();
 
   const allocateRequestId = useCallback((): EngineRequestId => {
@@ -94,12 +101,14 @@ export function useEngine() {
   }, []);
 
   const invalidateActiveRequest = useCallback(() => {
+    setEngineInfo(null);
     clearActiveRequestIdentity();
     setBestMoveResult(null);
     setTerminalCompletion(null);
   }, [clearActiveRequestIdentity]);
 
   const activateRequest = useCallback((requestId: EngineRequestId, rootFen: string, purpose: SearchPurpose, limit?: SearchLimit, mode?: GameMode) => {
+    clearActiveRequestIdentity();
     activeRequestIdRef.current = requestId;
     activeRootFenRef.current = rootFen;
     activePurposeRef.current = purpose;
@@ -110,38 +119,28 @@ export function useEngine() {
     setTerminalCompletion(null);
     setSearchStartedRequestId(null);
     setSearchRetryCount(null);
-  }, []);
+  }, [clearActiveRequestIdentity]);
 
-  const connect = useCallback(() => {
-    if (ws.current?.readyState === WebSocket.OPEN) return;
-
-    setStatus('connecting');
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const socket = new WebSocket(`${protocol}//${window.location.host}/api/engine`);
-
-    socket.onopen = () => {
-      // Wait for 'ready' or 'queued' before changing status
-    };
-
-    socket.onmessage = (event) => {
-      try {
-        const data = JSON.parse(event.data);
-
+  useEffect(() => {
+    const owner = new EngineConnection({
+      open: () => {
+        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        return new WebSocket(`${protocol}//${window.location.host}/api/engine?mode=${intent.current.mode}`);
+      },
+      wantsRecovery: () => intent.current.active,
+      position: () => intent.current.restore(),
+      nextRequest: allocateRequestId,
+      onPhase: (next, position) => {
+        invalidateActiveRequest();
+        setPhase(next);
+        setQueuePosition(position ?? null);
+        setStatus('idle');
+      },
+      onSearchMessage: data => {
         switch (data.type) {
-          case 'ready':
-            stateRef.current.isWaitingForNewGameReady = false;
-            setWaitingForSessionReady(false);
-            if (stateRef.current.status !== 'thinking' && stateRef.current.status !== 'analyzing' && stateRef.current.status !== 'result_ready') {
-              setStatus('idle');
-            }
-            setQueuePosition(null);
-            break;
-          case 'queued':
-            setStatus('queued');
-            setQueuePosition(data.position);
-            break;
           case 'search-started':
             if (shouldAcceptSearchResponse({ activeRequestId: activeRequestIdRef.current }, data.requestId)) {
+              if (data.positionFen !== activeRootFenRef.current) return;
               activePositionKeyRef.current = data.positionKey ?? null;
               activeSessionGenerationRef.current = data.sessionGeneration ?? null;
               activeSessionIdRef.current = data.sessionId ?? null;
@@ -151,7 +150,7 @@ export function useEngine() {
             }
             break;
           case 'info':
-            if (!stateRef.current.isWaitingForNewGameReady &&
+            if (activePositionKeyRef.current &&
                 shouldAcceptSearchResponse({ activeRequestId: activeRequestIdRef.current }, data.requestId)) {
               const infoIdentity = {
                 rootFen: activeRootFenRef.current ?? undefined,
@@ -176,12 +175,11 @@ export function useEngine() {
             }
             break;
           case 'bestmove':
-            if (!stateRef.current.isWaitingForNewGameReady &&
-                shouldAcceptSearchResponse({ activeRequestId: activeRequestIdRef.current }, data.requestId) &&
-                (data.terminal || (activePositionKeyRef.current === data.positionKey &&
+            if (shouldAcceptSearchResponse({ activeRequestId: activeRequestIdRef.current }, data.requestId) &&
+                (data.positionFen === activeRootFenRef.current && ((data.terminal && !activePositionKeyRef.current) || (activePositionKeyRef.current === data.positionKey &&
                 activeSessionGenerationRef.current === data.sessionGeneration &&
                 activeSessionIdRef.current === data.sessionId &&
-                activePositionFenRef.current === data.positionFen))) {
+                activePositionFenRef.current === data.positionFen)))) {
               const purpose = activePurposeRef.current ?? undefined;
               const rootFen = activeRootFenRef.current ?? undefined;
               const result: EngineBestMoveResult = {
@@ -195,6 +193,7 @@ export function useEngine() {
                 expectedSide: data.expectedSide,
                 purpose,
                 move: data.move,
+                source: data.source,
                 receivedAt: data.receivedAt,
                 engineDeadlineAt: data.engineDeadlineAt,
               };
@@ -240,55 +239,55 @@ export function useEngine() {
               setStatus('idle');
             }
             break;
-          case 'session_expired':
-            invalidateActiveRequest();
-            setWaitingForSessionReady(false);
-            setStatus('session_expired');
-            addToast('Session expired due to inactivity', 'warning');
-            break;
-          case 'released':
-            invalidateActiveRequest();
-            setWaitingForSessionReady(false);
-            setStatus('disconnected');
-            break;
           case 'error':
+            if (data.code === 'UNSUPPORTED_OPERATION') {
+              addToast(data.message, 'warning');
+              break;
+            }
             if (data.code === 'RATE_LIMITED' && data.requestId === undefined) {
               addToast(data.message, 'warning');
               break;
             }
             if (data.requestId === undefined ||
                 shouldAcceptSearchResponse({ activeRequestId: activeRequestIdRef.current }, data.requestId)) {
+              if (['ENGINE_SEARCH_TIMEOUT', 'ENGINE_STOP_TIMEOUT', 'MOVE_APPLICATION_TIMEOUT'].includes(data.code)) {
+                connection.current?.interrupted(true);
+                break;
+              }
+              if (activePurposeRef.current !== 'opponent' || !['ENGINE_RESULT_REJECTED', 'MOVE_APPLICATION_FAILED'].includes(data.code)) {
+                connection.current?.interrupted(false);
+                addToast(data.message || 'Engine unavailable', 'error');
+                break;
+              }
               invalidateActiveRequest();
-              setWaitingForSessionReady(false);
               setClockStopSignal(value => value + 1);
               setStatus('error');
               addToast(data.message || 'Engine error occurred', 'error');
             }
             break;
         }
-      } catch (e) {
-        console.error('Failed to parse WS message', e);
-      }
+      },
+    });
+    connection.current = owner;
+    owner.connect();
+    let resumeOnShow = false;
+    const hide = (event: PageTransitionEvent) => {
+      resumeOnShow = event.persisted && intent.current.active && owner.phase !== 'released';
+      owner.release();
     };
-
-    socket.onclose = () => {
-      invalidateActiveRequest();
-      setWaitingForSessionReady(false);
-      setStatus((stateRef.current.status === 'session_expired' ? 'session_expired' : 'disconnected'));
-      ws.current = null;
+    const show = () => {
+      if (resumeOnShow && intent.current.active) owner.restart();
+      resumeOnShow = false;
     };
-
-    ws.current = socket;
-  }, [addToast, clearActiveRequestIdentity, invalidateActiveRequest, setStatus]);
-
-  useEffect(() => {
-    connect();
+    window.addEventListener('pagehide', hide);
+    window.addEventListener('pageshow', show);
     return () => {
-      if (ws.current) {
-        ws.current.close();
-      }
+      window.removeEventListener('pagehide', hide);
+      window.removeEventListener('pageshow', show);
+      connection.current = null;
+      owner.release();
     };
-  }, [connect]);
+  }, [addToast, allocateRequestId, clearActiveRequestIdentity, invalidateActiveRequest, setStatus]);
 
   /**
    * Send a move to the engine.
@@ -298,9 +297,11 @@ export function useEngine() {
    */
   const sendMove = useCallback((
     fen: string,
+    position: { fen: string; moves: string[] },
     options: SendMoveOptions,
   ) => {
-    if (ws.current?.readyState === WebSocket.OPEN && stateRef.current.status === 'idle') {
+    const socket = readySocket();
+    if (socket && statusRef.current === 'idle') {
       setStatus('thinking');
       const requestId = allocateRequestId();
       const resolvedLimit = options.searchLimit ?? (options.depth !== undefined ? { mode: 'depth' as const, depth: options.depth } : undefined);
@@ -321,14 +322,11 @@ export function useEngine() {
         });
       }
 
-      ws.current.send(JSON.stringify({
+      socket.send(JSON.stringify({
         type: 'move',
         requestId,
         purpose: 'opponent',
-        fen,
-        // The FEN is the complete authoritative position. Replaying the game
-        // history on top of it was the Fair Play desynchronization bug.
-        moves: [],
+        ...position,
         wtime:      options.wtime      ?? 0,
         btime:      options.btime      ?? 0,
         winc:       options.winc       ?? 0,
@@ -340,65 +338,31 @@ export function useEngine() {
         ponder:     options.ponder === true,
       }));
     }
-  }, [activateRequest, allocateRequestId, setStatus]);
+  }, [activateRequest, allocateRequestId, readySocket, setStatus]);
 
   const newGame = useCallback(() => {
-    invalidateActiveRequest();
-    if (ws.current?.readyState === WebSocket.OPEN) {
-      stateRef.current.isWaitingForNewGameReady = true;
-      setWaitingForSessionReady(true);
-      setStatus('idle');
-      setEngineInfo(null);
-      ws.current.send(JSON.stringify({ type: 'newgame' }));
-    } else {
-      connect();
-    }
-  }, [connect, invalidateActiveRequest, setStatus]);
-
-  const reconnect = useCallback(() => {
-    invalidateActiveRequest();
-    if (ws.current) {
-      ws.current.close();
-    }
-    connect();
-  }, [connect, invalidateActiveRequest]);
-
-  const releaseSession = useCallback(() => {
-    invalidateActiveRequest();
-    if (ws.current?.readyState === WebSocket.OPEN) {
-      ws.current.send(JSON.stringify({ type: 'releaseSession' }));
-      setStatus('disconnected');
-    }
-  }, [invalidateActiveRequest, setStatus]);
-
-  const setEngineOption = useCallback((name: string, value: string | boolean | number) => {
-    if (ws.current?.readyState === WebSocket.OPEN) {
-      ws.current.send(JSON.stringify({ type: 'setoption', name, value }));
-    }
+    const owner = connection.current;
+    if (!owner) return;
+    // A first setup may already own a FIFO place. No abandoned game owns it.
+    if (!intent.current.active && ['connecting', 'queued', 'initializing'].includes(owner.phase)) return;
+    owner.restart();
   }, []);
 
-  /**
-   * Tell the engine about a position without triggering a search.
-   * Used in Analysis Mode when the user loads a custom FEN.
-   */
-  const setPosition = useCallback((fen: string, moves: string[] = []) => {
-    invalidateActiveRequest();
-    if (ws.current?.readyState === WebSocket.OPEN) {
-      ws.current.send(JSON.stringify({ type: 'position', fen, moves }));
-    }
-  }, [invalidateActiveRequest]);
-
+  const reconnect = useCallback(() => connection.current?.restart(), []);
+  const releaseSession = useCallback(() => connection.current?.release(), []);
   const stopEngine = useCallback(() => {
     const requestId = activeRequestIdRef.current;
     invalidateActiveRequest();
-    if (ws.current?.readyState === WebSocket.OPEN) {
-      ws.current.send(JSON.stringify(requestId === null ? { type: 'stop' } : { type: 'stop', requestId }));
+    if (statusRef.current === 'analyzing') setStatus('idle');
+    const socket = readySocket();
+    if (socket) {
+      socket.send(JSON.stringify(requestId === null ? { type: 'stop' } : { type: 'stop', requestId }));
     }
-  }, [invalidateActiveRequest]);
+  }, [invalidateActiveRequest, readySocket, setStatus]);
 
   const startAnalysis = useCallback((
     fen: string,
-    moves: string[] = [],
+    position: { fen: string; moves: string[] },
     depth?: number,
     multiPv?: number,
     purpose: Exclude<SearchPurpose, 'opponent'> = 'analysis',
@@ -406,7 +370,8 @@ export function useEngine() {
     policySource?: string,
     mode?: GameMode,
   ): EngineRequestId | null => {
-    if (ws.current?.readyState === WebSocket.OPEN) {
+    const socket = readySocket();
+    if (socket) {
       const requestId = allocateRequestId();
       setStatus('analyzing');
       const resolvedLimit = searchLimit ?? (depth !== undefined ? { mode: 'depth' as const, depth } : undefined);
@@ -424,20 +389,13 @@ export function useEngine() {
           accepted: true,
         });
       }
-      ws.current.send(JSON.stringify({ type: 'analyze', requestId, purpose, fen, moves, depth: searchLimit ? undefined : depth, searchLimit, multiPv }));
+      socket.send(JSON.stringify({ type: 'analyze', requestId, purpose, ...position, depth: searchLimit ? undefined : depth, searchLimit, multiPv }));
       return requestId;
     }
     return null;
-  }, [activateRequest, allocateRequestId, setStatus]);
+  }, [activateRequest, allocateRequestId, readySocket, setStatus]);
 
-  const acknowledgeAppliedEngineMove = useCallback((params: {
-    receipt: OpponentMoveApplicationReceipt;
-    applied: boolean;
-    oldFen: string;
-    newFen?: string;
-    failureReason?: string;
-  }) => {
-    const { receipt, ...acknowledgment } = params;
+  const ownsOpponentReceipt = useCallback((receipt: OpponentMoveApplicationReceipt) => {
     const activeIdentity = {
       ownerMode: activeModeRef.current,
       purpose: activePurposeRef.current,
@@ -447,9 +405,19 @@ export function useEngine() {
       sessionGeneration: activeSessionGenerationRef.current,
       positionFen: activePositionFenRef.current,
     };
-    const identityMatches = matchesActiveOpponentResult(activeIdentity, receipt);
-    const socket = ws.current;
-    if (!identityMatches || socket?.readyState !== WebSocket.OPEN) return false;
+    return Boolean(readySocket()) && matchesActiveOpponentResult(activeIdentity, receipt);
+  }, [readySocket]);
+
+  const acknowledgeAppliedEngineMove = useCallback((params: {
+    receipt: OpponentMoveApplicationReceipt;
+    applied: boolean;
+    oldFen: string;
+    newFen?: string;
+    failureReason?: string;
+  }) => {
+    const { receipt, ...acknowledgment } = params;
+    const socket = readySocket();
+    if (!socket || !ownsOpponentReceipt(receipt)) return false;
     socket.send(JSON.stringify({
       type: 'resultAck',
       requestId: receipt.requestId,
@@ -457,10 +425,10 @@ export function useEngine() {
       ...acknowledgment,
     }));
     return true;
-  }, []);
+  }, [ownsOpponentReceipt, readySocket]);
 
   return {
-    status,
+    status: phase === 'ready' ? status : acquisitionStatus[phase],
     engineInfo,
     bestMoveResult,
     terminalCompletion,
@@ -473,11 +441,12 @@ export function useEngine() {
     sendMove,
     newGame,
     reconnect,
-    setEngineOption,
-    setPosition,
+    phase,
+    readySocket,
     stopEngine,
     startAnalysis,
     releaseSession,
+    ownsOpponentReceipt,
     acknowledgeAppliedEngineMove,
     invalidateActiveRequest,
   };

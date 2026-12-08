@@ -10,6 +10,19 @@ import { SessionSetupHost } from '@/components/setup/SessionSetupHost';
 import { buildAnalysisCompactStatus, buildFairPlayCompactStatus, buildTrainingCompactStatus } from '@/components/responsive/responsive-session.adapters';
 import { useSessionController } from './useSessionController';
 
+// A focused recovery action can disappear after either manual retry or automatic recovery.
+function restoreRecoveryFocus(button: HTMLButtonElement | null) {
+  if (!button) return;
+  return () => {
+    if (document.activeElement !== button) return;
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) {
+        document.querySelector<HTMLButtonElement>('nav[aria-label="Session mode"] [aria-current="page"]')?.focus();
+      }
+    });
+  };
+}
+
 export function SessionControllerView() {
   const session = useSessionController();
   const { mode, lifecycle, board, engine, clocks, setup, training, history, actions } = session;
@@ -18,28 +31,43 @@ export function SessionControllerView() {
       lifecycle: lifecycle.status, connectionStatus: session.fairPlay.connectionStatus,
       queuePosition: session.fairPlay.queuePosition, searchRetryCount: session.fairPlay.searchRetryCount,
       waitingForSessionReady: session.fairPlay.waitingForSessionReady, currentTurn: session.fairPlay.currentTurn,
-      playerColor: board.orientation, whiteMs: clocks.value.whiteMs, blackMs: clocks.value.blackMs,
+      playerColor: setup.playerColor, whiteMs: clocks.value.whiteMs, blackMs: clocks.value.blackMs,
       untimed: clocks.timeControl.initialMs === 0,
     })
     : mode.isTraining
       ? buildTrainingCompactStatus({
         lifecycle: lifecycle.status, state: training.state, connectionStatus: engine.status,
-        currentTurn: training.currentTurn, playerColor: board.orientation,
+        currentTurn: training.currentTurn, playerColor: setup.playerColor,
         latestGrade: history.grades.at(-1)?.grade, hasLatestFeedback: history.grades.length > 0,
       })
       : buildAnalysisCompactStatus({
         lifecycle: lifecycle.status, connectionStatus: engine.status,
-        paused: session.analysis.paused, snapshot: session.analysis.snapshot,
+        terminal: session.analysis.termination, paused: session.analysis.paused, snapshot: session.analysis.snapshot,
       });
+
+  const recoveryMessage = {
+    released: '', ready: '', connecting: 'Connecting to engine…', queued: 'Waiting for an engine',
+    initializing: 'Initializing engine…', synchronizing: 'Restoring position…',
+    reconnecting: 'Engine connection lost. Reconnecting…', unavailable: 'Recovery unsuccessful. Your position is preserved.',
+  }[engine.phase];
 
   return (
     <>
+      <div className="sr-only" role="status">{lifecycle.isActive && engine.phase !== 'unavailable' && (engine.phase === 'ready' ? 'Engine ready.' : recoveryMessage)}</div>
+      <div className="sr-only" role="alert">{lifecycle.isActive && engine.phase === 'unavailable' && recoveryMessage}</div>
       <ProductAppShell
         mode={mode.value}
         onModeChange={mode.change}
         sessionActive={lifecycle.isActive}
         sessionStatus={lifecycle.status}
         compactStatus={compactStatus}
+        connectionNotice={lifecycle.isActive && recoveryMessage && (
+          <section aria-label="Engine connection" className="flex shrink-0 flex-wrap items-center justify-center gap-x-4 gap-y-1 border-b border-white/10 bg-surface px-3 py-1.5 text-sm text-foreground">
+            <span>{recoveryMessage}{engine.phase === 'queued' && ` · queue position ${engine.queuePosition ?? '…'}`}</span>
+            {engine.phase === 'unavailable' && <button ref={restoreRecoveryFocus} className="rounded border px-3 py-2 font-semibold" onClick={engine.retry}>Retry connection</button>}
+            <button ref={restoreRecoveryFocus} className="rounded border px-3 py-2" onClick={engine.leave}>Return to setup</button>
+          </section>
+        )}
         evaluationBar={engine.showEvaluation ? (
           <EvalBar
             evaluation={(mode.isAnalysis ? session.analysis.snapshot?.lines[0]?.evaluation : engine.displayInfo?.pvs?.[0]?.evaluation) ?? null}
@@ -99,7 +127,7 @@ export function SessionControllerView() {
             searchRetryCount={session.fairPlay.searchRetryCount}
             waitingForSessionReady={session.fairPlay.waitingForSessionReady}
             currentTurn={session.fairPlay.currentTurn}
-            playerColor={board.orientation}
+            playerColor={setup.playerColor}
             whiteMs={clocks.value.whiteMs}
             blackMs={clocks.value.blackMs}
             activeClock={clocks.value.activeSide}
@@ -119,7 +147,7 @@ export function SessionControllerView() {
             state={training.state}
             connectionStatus={engine.status}
             currentTurn={training.currentTurn}
-            playerColor={board.orientation}
+            playerColor={setup.playerColor}
             difficulty={setup.difficulty}
             analysisInfo={training.analysisInfo}
             hintView={training.hint.hintView}
@@ -141,6 +169,8 @@ export function SessionControllerView() {
             lifecycle={lifecycle.status}
             connectionStatus={engine.status}
             queuePosition={engine.queuePosition}
+            terminal={session.analysis.termination}
+            recordedResult={session.analysis.recordedResult}
             paused={session.analysis.paused}
             source={session.analysis.source}
             positionTurn={session.analysis.positionTurn}

@@ -234,7 +234,7 @@ def main():
     load_images()
 
     board = chess.Board()
-    engine = chess.engine.SimpleEngine.popen_uci([engine_path, "--mode=gui"])
+    engine = chess.engine.SimpleEngine.popen_uci([engine_path, "--mode=gui", "--random-book-seed"])
     
     # Engine is black by default
     human_color = chess.WHITE

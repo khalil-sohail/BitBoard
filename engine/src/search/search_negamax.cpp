@@ -21,24 +21,27 @@ static inline bool isSameMove(const Move& move, const Move& ref) {
 int negamax(Board& board, int depth, int alpha, int beta, int colorMultiplier,
             bool isRoot, int plyFromRoot, bool allowNull,
             Move excludedMove, bool skipTTWrite) {
-    (void)isRoot;
-
     if (SearchInternal::shouldAbortSearch()) {
         return 0;
     }
 
     if (plyFromRoot >= SearchConstants::MAX_PLY) {
-        return colorMultiplier * board.evaluate();
+        return quiescenceSearch(board, alpha, beta, plyFromRoot);
     }
 
-    if (plyFromRoot > 0 && board.isRepetition()) {
-        return 0;
+    if (!isRoot && board.isRepetition()) {
+        const bool checked = board.inCheck(board.sideToMove());
+        return checked && !board.hasLegalMove(true)
+            ? SearchConstants::terminalScore(true, plyFromRoot) : 0;
     }
 
     int mateValue = SearchConstants::MATE_SCORE - plyFromRoot;
     if (alpha < -mateValue) alpha = -mateValue;
     if (beta  >  mateValue - 1) beta  =  mateValue - 1;
-    if (alpha >= beta) return alpha;
+    if (alpha >= beta) {
+        const bool checked = board.inCheck(board.sideToMove());
+        return board.hasLegalMove(checked) ? alpha : SearchConstants::terminalScore(checked, plyFromRoot);
+    }
 
     const int      originalAlpha = alpha;
     const uint64_t hash          = board.getHash();
@@ -106,7 +109,7 @@ int negamax(Board& board, int depth, int alpha, int beta, int colorMultiplier,
         }
 
         if (nullScore >= beta) {
-            return beta;
+            return board.hasLegalMove(false) ? beta : 0;
         }
     }
 
@@ -170,7 +173,7 @@ int negamax(Board& board, int depth, int alpha, int beta, int colorMultiplier,
         if (depth <= 6) {
             const int margin = depth * SEARCH_TUNING.futility.reverseMarginPerDepthCp;
             if (staticEval - margin >= beta) {
-                return staticEval - margin;
+                return board.hasLegalMove(false) ? staticEval - margin : 0;
             }
         }
     }
@@ -178,10 +181,7 @@ int negamax(Board& board, int depth, int alpha, int beta, int colorMultiplier,
     // ── Move Generation & Ordering ────────────────────────────────────────
     std::vector<Move> legal = board.generateLegalMoves();
     if (legal.empty()) {
-        if (sideInCheck) {
-            return -SearchConstants::MATE_SCORE + plyFromRoot;
-        }
-        return 0; // stalemate
+        return SearchConstants::terminalScore(sideInCheck, plyFromRoot);
     }
 
     SearchInternal::sortMovesByScore(board, legal, ttBestMove, plyFromRoot);
@@ -310,6 +310,9 @@ int negamax(Board& board, int depth, int alpha, int beta, int colorMultiplier,
         
         isFirstMove = false;
     }
+
+    // A legal node where futility pruned every move only proved an upper bound.
+    if (bestScore == -SearchConstants::INF_SCORE && !inExclusionSearch) return originalAlpha;
 
     // ── TT Store ──────────────────────────────────────────────────────────
     // Never write during an exclusion search – these are ephemeral sub-trees

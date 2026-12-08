@@ -26,6 +26,7 @@ interface ClockConfig {
   initialBlackMs: number;
   whiteIncMs: number;
   blackIncMs: number;
+  readyForPlay?: () => unknown;
   onTimeout?: (color: PlayerColor) => void;
 }
 
@@ -42,9 +43,10 @@ export function useChessClock({
   whiteIncMs,
   blackIncMs,
   onTimeout,
+  readyForPlay,
 }: ClockConfig, game?: Pick<Chess, 'turn'>): UseChessClockReturn {
   const [whiteMs, setWhiteMs] = useState(initialWhiteMs);
-  const gameRef = useRef(game);
+  const turn = game?.turn();
   const [blackMs, setBlackMs] = useState(initialBlackMs);
   const [activeSide, setActiveSide] = useState<PlayerColor | null>(null);
   const [isRunning, setIsRunning] = useState(false);
@@ -55,20 +57,13 @@ export function useChessClock({
   const whiteMsRef     = useRef(initialWhiteMs);
   const blackMsRef     = useRef(initialBlackMs);
   const intervalRef    = useRef<ReturnType<typeof setInterval> | null>(null);
-  const warningTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastTickRef    = useRef<number>(0);
 
   useEffect(() => {
-    gameRef.current = game;
-  }, [game]);
-
-  useEffect(() => {
-    whiteMsRef.current = whiteMs;
-  }, [whiteMs]);
-
-  useEffect(() => {
-    blackMsRef.current = blackMs;
-  }, [blackMs]);
+    if (process.env.NODE_ENV !== 'production' && activeSide && turn && activeSide !== turn) {
+      console.warn(`[Clock Sync Warning] activeSide is ${activeSide} but turn is ${turn}`);
+    }
+  }, [activeSide, turn]);
 
   const clearTick = useCallback(() => {
     if (intervalRef.current !== null) {
@@ -85,6 +80,7 @@ export function useChessClock({
   }, [clearTick]);
 
   const runTick = useCallback(() => {
+    if (readyForPlay && !readyForPlay()) { stopClock(); return; }
     const now = Date.now();
     const elapsed = now - lastTickRef.current;
     lastTickRef.current = now;
@@ -118,7 +114,7 @@ export function useChessClock({
         onTimeout?.('b');
       }
     }
-  }, [clearTick, onTimeout]);
+  }, [clearTick, onTimeout, readyForPlay, stopClock]);
 
   const startTick = useCallback(() => {
     clearTick();
@@ -138,40 +134,20 @@ export function useChessClock({
   }, [runTick]);
 
   const startClock = useCallback((side: PlayerColor) => {
-    if (gameRef.current && side !== gameRef.current.turn()) {
-      if (process.env.NODE_ENV !== 'production') {
-        if (warningTimeoutRef.current !== null) {
-          clearTimeout(warningTimeoutRef.current);
-        }
-        warningTimeoutRef.current = setTimeout(() => {
-          warningTimeoutRef.current = null;
-          if (gameRef.current && side !== gameRef.current.turn()) {
-            console.warn(`[Clock Sync Warning] activeSide is ${side} but turn is ${gameRef.current.turn()}`);
-          }
-        }, 0);
-      }
-    }
+    if (readyForPlay && !readyForPlay()) return;
     activeSideRef.current = side;
     setActiveSide(side);
     setIsRunning(true);
     startTick();
-  }, [startTick]);
+  }, [readyForPlay, startTick]);
 
   const applyIncrement = useCallback((side: PlayerColor) => {
     if (side === 'w') {
-      const inc = whiteIncMs;
-      setWhiteMs(prev => {
-        const next = prev + inc;
-        whiteMsRef.current = next;
-        return next;
-      });
+      whiteMsRef.current += whiteIncMs;
+      setWhiteMs(whiteMsRef.current);
     } else {
-      const inc = blackIncMs;
-      setBlackMs(prev => {
-        const next = prev + inc;
-        blackMsRef.current = next;
-        return next;
-      });
+      blackMsRef.current += blackIncMs;
+      setBlackMs(blackMsRef.current);
     }
   }, [whiteIncMs, blackIncMs]);
 
@@ -192,10 +168,6 @@ export function useChessClock({
   // Cleanup on unmount
   useEffect(() => () => {
     clearTick();
-    if (warningTimeoutRef.current !== null) {
-      clearTimeout(warningTimeoutRef.current);
-      warningTimeoutRef.current = null;
-    }
   }, [clearTick]);
 
   return {

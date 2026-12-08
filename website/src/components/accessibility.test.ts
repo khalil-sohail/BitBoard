@@ -13,7 +13,7 @@ const scrollProgress = read('src/components/ui/ScrollProgress.tsx');
 const liveStyles = read('src/components/live-data/LiveData.module.css');
 const analysisStyles = read('src/components/analysis/AnalysisSidebar.module.css');
 
-assert.match(globals, /--muted: 215 16% 56%/);
+assert.match(globals, /--muted: 215 16% 65%/);
 assert.match(globals, /:focus-visible/);
 assert.match(globals, /prefers-reduced-motion: reduce/);
 assert.match(globals, /forced-colors: active/);
@@ -34,7 +34,8 @@ assert.match(board, /PIECE_NAMES/);
 assert.match(resign, /confirmationRef/);
 assert.match(resign, /cancelResignation/);
 
-assert.match(toast, /role=\{toast\.type === 'error' \? 'alert' : 'status'\}/);
+assert.match(toast, /\['status', 'alert'\]/);
+assert.match(toast, /role=\{role\}/);
 assert.match(toast, /clearTimeout/);
 assert.match(scrollProgress, /requestAnimationFrame/);
 assert.match(scrollProgress, /cancelAnimationFrame/);

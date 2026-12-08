@@ -49,6 +49,7 @@ function testInvalidNormalization(): void {
 
 function testMateParserDoesNotFlattenToCentipawns(): void {
   const parsed = parseUciInfo('info depth 2 multipv 1 score mate -1 upperbound nodes 117 time 0 pv g6f6');
+  assert.equal(parseUciInfo('info depth 0 multipv 1 score mate 0 nodes 0 time 0')?.mate, 0);
   assert.equal(parsed?.mate, -1);
   assert.equal(parsed?.score, undefined);
   assert.equal(parsed?.scoreBound, 'upperbound');

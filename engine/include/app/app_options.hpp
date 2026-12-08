@@ -3,6 +3,7 @@
 
 #include "board.hpp"
 
+#include <cstdint>
 #include <string>
 #include <optional>
 
@@ -21,13 +22,15 @@ struct Options {
     Color aiColor = Color::Black;
     int searchDepth = 4;
     std::optional<size_t> managedHashMiB;
+    std::optional<std::uint32_t> bookSeed; // Unset uses the compiled opening profile.
     bool showBoard = true;
     bool showHelp = false;
     std::string bookPath = "./openings";
     std::string message;
 };
 
-Options parseOptions(int argc, char* argv[]);
+std::uint32_t randomBookSeed();
+Options parseOptions(int argc, char* argv[], std::uint32_t (*drawBookSeed)() = randomBookSeed);
 
 } // namespace AppOptions
 

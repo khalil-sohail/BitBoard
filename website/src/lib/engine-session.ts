@@ -1,3 +1,5 @@
+import type { GameMode } from '../types/engine';
+import { supportsOperation, publicEngineMessage, type EngineEvent } from './engine-public-message';
 import { requestBudget } from './request-budget';
 import { QUEUE_CAPACITY } from './engine-transport';
 import { engineResourcePolicy } from './engine-resources';
@@ -50,6 +52,7 @@ type PonderState =
   | {
       status: 'pondering';
       parentRequestId: number;
+      initialFen: string;
       expectedPlayerMove: string;
       expectedMoves: string[];
       expectedPositionFen: string;
@@ -129,7 +132,7 @@ type PendingOperation =
       retryCount?: number;
     }
   | { type: 'newgame' }
-  | { type: 'position'; startFen: string; moves: string[] }
+  | { type: 'position'; startFen: string; moves: string[]; requestId?: number }
   | { type: 'setoption'; name: EngineOptionName; value: number | boolean | string };
 
 interface EngineSession {
@@ -158,6 +161,7 @@ interface EngineSession {
   lineBuffer: string;
   watchdog: ActiveSearchWatchdog | null;
   ready: boolean;
+  readyReply?: { type: 'ready' } | { type: 'position-ready'; requestId: number; positionFen: string };
   startupTimer: NodeJS.Timeout;
   replaceAfterClose?: () => void;
 }
@@ -166,7 +170,6 @@ interface QueuedClient {
   id: string;
   ws: WebSocket;
   enqueuedAt: number;
-  removeCloseListener: () => void;
 }
 
 type EnginePoolOptions = {
@@ -212,7 +215,6 @@ export class EnginePoolManager {
   private stopAckTimeoutMs: number;
   private depthSearchWatchdogMs: number;
   private spawnEngineProcess: (enginePath: string, args: string[], options?: SpawnOptions) => ChildProcess;
-  private sessionGenerations = new WeakMap<WebSocket, number>();
   private readonly queueCapacity: number;
   private readonly requestBurst: number;
   private readonly now: () => number;
@@ -238,21 +240,26 @@ export class EnginePoolManager {
     ));
   }
 
-  public handleConnection(ws: WebSocket, id: string) {
+  // One immutable acquisition per socket, across FIFO admission and native replacement.
+  private readonly modes = new WeakMap<WebSocket, GameMode>();
+
+  public handleConnection(ws: WebSocket, id: string, mode: GameMode = 'fair') {
     if (!this.isSocketOpen(ws)) {
       return;
     }
 
     if (this.closing) { ws.close(); return; }
     if (this.active.has(id) || this.waitQueue.some(entry => entry.id === id)) return;
-    this.attachMessageHandler(ws, id);
+    if (this.modes.has(ws)) return;
+    this.modes.set(ws, mode);
+    this.attachMessageHandler(ws, id, mode);
     if (this.canAdmit()) {
       this.spawnEngine(ws, id);
     } else {
       if (this.waitQueue.length >= this.queueCapacity) {
         console.warn('Engine queue capacity reached');
-        this.sendIfOpen(ws, JSON.stringify({ type: 'error', message: 'Server is full. Try again later.' }));
-        ws.close();
+        this.sendIfOpen(ws, { type: 'error', code: 'QUEUE_FULL', message: 'Server is full. Try again later.' });
+        ws.close(1013, 'Queue full');
         return;
       }
       if (this.debug) console.log('Engine reservation unavailable, queueing connection');
@@ -260,10 +267,10 @@ export class EnginePoolManager {
     }
   }
 
-  private attachMessageHandler(ws: WebSocket, id: string) {
+  private attachMessageHandler(ws: WebSocket, id: string, mode: GameMode) {
     // The bucket belongs to the socket, including queueing and engine replacement.
     const admit = requestBudget(this.requestBurst, 8, this.now);
-    ws.on('message', (raw: RawData, binary: boolean) => {
+    const onMessage = (raw: RawData, binary: boolean) => {
       if (!this.isSocketOpen(ws)) return;
       if (binary) { ws.close(1003, 'Text messages required'); return; }
       const parsed = parseClientMessage(raw);
@@ -273,20 +280,28 @@ export class EnginePoolManager {
       const immediate = data?.type === 'stop' || data?.type === 'releaseSession' ||
         (data?.type === 'resultAck' && receipt?.requestId === data.requestId && receipt.position.key === data.positionKey);
       if (!immediate && !admit()) {
-        this.sendIfOpen(ws, JSON.stringify({ type: 'error', code: 'RATE_LIMITED',
+        this.sendIfOpen(ws, { type: 'error', code: 'RATE_LIMITED',
           ...(data && 'requestId' in data ? { requestId: data.requestId } : {}),
-          message: 'Too many requests. Try again shortly.' }));
+          message: 'Too many requests. Try again shortly.' });
         return;
       }
       if (parsed.ok === false) {
         if (this.debug) console.warn('Invalid engine message:', parsed.error.code);
-        this.sendIfOpen(ws, JSON.stringify({ type: 'error', ...parsed.error }));
+        this.sendIfOpen(ws, { type: 'error', ...parsed.error });
+      } else if (!supportsOperation(mode, parsed.value)) {
+        this.sendIfOpen(ws, { type: 'error', code: 'UNSUPPORTED_OPERATION',
+          ...(data && 'requestId' in data ? { requestId: data.requestId } : {}), message: 'Operation unavailable in this session mode.' });
       } else if (!session && parsed.value.type === 'releaseSession') {
         this.removeQueuedClient(id);
         ws.close();
       } else {
         this.handleClientMessage(id, parsed.value);
       }
+    };
+    ws.on('message', onMessage);
+    ws.once('close', () => {
+      ws.off('message', onMessage);
+      this.terminateSession(id, 'disconnected');
     });
   }
 
@@ -294,8 +309,7 @@ export class EnginePoolManager {
     this.closing = true;
     // Remove waiters first so releasing an active slot cannot start a new child.
     for (const entry of this.waitQueue.splice(0)) {
-      entry.removeCloseListener();
-      entry.ws.close();
+      entry.ws.close(1001, 'Server shutdown');
     }
     for (const session of this.active.values()) {
       if (session.awaitingMoveApplication) clearTimeout(session.awaitingMoveApplication.timer);
@@ -323,20 +337,7 @@ export class EnginePoolManager {
       return;
     }
 
-    const handleQueuedClose = () => {
-      this.removeQueuedClient(id);
-    };
-
-    ws.once('close', handleQueuedClose);
-
-    const entry: QueuedClient = {
-      id,
-      ws,
-      enqueuedAt: Date.now(),
-      removeCloseListener: () => {
-        ws.off('close', handleQueuedClose);
-      },
-    };
+    const entry: QueuedClient = { id, ws, enqueuedAt: Date.now() };
 
     this.waitQueue.push(entry);
 
@@ -354,8 +355,7 @@ export class EnginePoolManager {
       return false;
     }
 
-    const [entry] = this.waitQueue.splice(qIndex, 1);
-    entry.removeCloseListener();
+    this.waitQueue.splice(qIndex, 1);
 
     if (updatePositions) {
       this.updateQueuePositions();
@@ -371,7 +371,6 @@ export class EnginePoolManager {
       const entry = this.waitQueue[index];
       if (!this.isSocketOpen(entry.ws)) {
         this.waitQueue.splice(index, 1);
-        entry.removeCloseListener();
         changed = true;
       }
     }
@@ -385,7 +384,7 @@ export class EnginePoolManager {
     const failedIds: string[] = [];
 
     this.waitQueue.forEach((item, index) => {
-      const sent = this.sendIfOpen(item.ws, JSON.stringify({ type: 'queued', position: index + 1 }));
+      const sent = this.sendIfOpen(item.ws, { type: 'queued', position: index + 1 });
       if (!sent) {
         failedIds.push(item.id);
       }
@@ -408,21 +407,22 @@ export class EnginePoolManager {
   private spawnEngine(
     ws: WebSocket,
     id: string,
-    attachSocketHandlers = true,
     recoverySearch?: Extract<PendingOperation, { type: 'search' }>,
     requestedOwnBook = true,
     lastAppliedOpponentFen: string | null = null,
+    sessionGeneration = 1,
+    createdAt = this.now(),
   ) {
     if (!this.isSocketOpen(ws) || !this.canAdmit()) return;
 
     const enginePath = this.resolveEnginePath();
     if (!fs.existsSync(enginePath)) {
-      this.sendIfOpen(ws, JSON.stringify({ type: 'error', message: 'Engine binary unavailable' }));
+      this.sendIfOpen(ws, { type: 'error', code: 'ENGINE_INIT_FAILED', message: 'Engine binary unavailable' });
       ws.close();
       return;
     }
 
-    const args = ['--mode=gui', `--managed-hash-mib=${this.resources.hashMiB}`];
+    const args = ['--mode=gui', '--random-book-seed', `--managed-hash-mib=${this.resources.hashMiB}`];
     if (this.bookPath) args.push(`--book=${this.bookPath}`);
     let resolveClose!: () => void;
     const closed = new Promise<void>(resolve => { resolveClose = resolve; });
@@ -433,21 +433,19 @@ export class EnginePoolManager {
     } catch {
       this.reservations.delete(closed);
       resolveClose();
-      this.sendIfOpen(ws, JSON.stringify({ type: 'error', message: 'Failed to start engine' }));
+      this.sendIfOpen(ws, { type: 'error', code: 'ENGINE_INIT_FAILED', message: 'Failed to start engine' });
       ws.close();
       return;
     }
 
-    const sessionGeneration = (this.sessionGenerations.get(ws) ?? 0) + 1;
-    this.sessionGenerations.set(ws, sessionGeneration);
     const session: EngineSession = {
       id,
       process: engineProcess,
       ws,
-      createdAt: Date.now(),
-      lastActivityAt: Date.now(),
+      createdAt,
+      lastActivityAt: createdAt,
       idleTimer: setTimeout(() => this.terminateSession(id, 'idle'), this.idleTimeoutMs),
-      sessionTimer: setTimeout(() => this.terminateSession(id, 'session_expired'), this.sessionMaxMs),
+      sessionTimer: setTimeout(() => this.terminateSession(id, 'session_expired'), Math.max(1, createdAt + this.sessionMaxMs - this.now())),
       currentDepth: 0,
       pvs: [],
       startFen: DEFAULT_START_FEN,
@@ -469,12 +467,15 @@ export class EnginePoolManager {
     };
 
     this.active.set(id, session);
+    if (!recoverySearch) this.sendIfOpen(ws, { type: 'initializing', sessionId: id, sessionGeneration });
 
-    const fail = (message: string) => {
+    const fail = (message: string, retryable = session.ready) => {
       if (this.active.get(id) !== session) return;
-      this.sendIfOpen(ws, JSON.stringify({ type: 'error', message }));
+      const code = retryable ? 'ENGINE_LOST' : 'ENGINE_INIT_FAILED';
+      console.warn(code, message);
       this.terminateSession(id, 'error');
-      if (!session.ready && this.isSocketOpen(ws)) ws.close();
+      this.sendIfOpen(ws, { type: 'error', code, message });
+      if (this.isSocketOpen(ws)) ws.close(retryable ? 1011 : 1008, code);
     };
     engineProcess.once('close', () => {
       fail('Engine closed unexpectedly');
@@ -486,7 +487,7 @@ export class EnginePoolManager {
       }
     });
     engineProcess.on('error', () => fail('Engine process error'));
-    engineProcess.once('exit', () => fail('Engine exited unexpectedly'));
+    engineProcess.once('exit', () => fail('Engine exited unexpectedly', true));
     engineProcess.stdin?.on('error', () => fail('Engine input closed'));
     engineProcess.stderr?.on('data', () => {});
 
@@ -514,6 +515,10 @@ export class EnginePoolManager {
 
           if (!session.ready) {
             // ── Initialisation handshake ─────────────────────────────────
+            if (this.bookPath && trimmed.startsWith('info string Failed to load book:')) {
+              fail('Engine could not initialize the configured opening book');
+              return;
+            }
             if (trimmed === expectedOption) fixedHashConfirmed = true;
             if (trimmed === 'uciok') {
               if (!fixedHashConfirmed) {
@@ -532,7 +537,7 @@ export class EnginePoolManager {
               if (recoverySearch) {
                 this.startSearch(session, recoverySearch);
               } else {
-                this.sendIfOpen(ws, JSON.stringify({ type: 'ready', sessionId: id, sessionGeneration }));
+                this.sendIfOpen(ws, { type: 'ready', sessionId: id, sessionGeneration });
               }
             }
           } else {
@@ -542,7 +547,12 @@ export class EnginePoolManager {
             } else if (trimmed.startsWith('bestmove ')) {
               this.handleBestMoveLine(id, trimmed);
             } else if (trimmed === 'readyok') {
-              this.sendIfOpen(ws, JSON.stringify({ type: 'ready' }));
+              const reply = session.readyReply;
+              session.readyReply = undefined;
+              if (reply) {
+                this.sendIfOpen(ws, { ...reply, sessionId: id, sessionGeneration });
+                this.runPendingOperation(session);
+              }
             }
           }
         }
@@ -553,11 +563,6 @@ export class EnginePoolManager {
       fail('Failed to start engine');
     }
 
-    if (attachSocketHandlers) {
-      ws.on('close', () => {
-        this.terminateSession(id, 'disconnected');
-      });
-    }
   }
 
   // ── Engine stdout handlers ──────────────────────────────────────────────────
@@ -618,7 +623,7 @@ export class EnginePoolManager {
       }
       session.pvs.sort((a, b) => a.multipv - b.multipv);
 
-      session.ws.send(JSON.stringify({
+      this.sendIfOpen(session.ws, {
         type: 'info',
         requestId: session.activeSearch.requestId,
         depth: session.currentDepth,
@@ -627,7 +632,7 @@ export class EnginePoolManager {
         nodes: parsedInfo.nodes,
         time: parsedInfo.time,
         pvs: session.pvs,
-      }));
+      });
     }
   }
 
@@ -677,7 +682,7 @@ export class EnginePoolManager {
       const { bestMove, ponderMove } = parsed;
       const validation = validateEngineMove(activeSearch.position.normalizedFen, bestMove);
       if (validation.ok === false) {
-        this.rejectEngineResult(session, activeSearch, bestMove, validation.reason);
+        this.rejectEngineResult(session, activeSearch, validation.reason);
         return;
       }
       const terminal = bestMove === '0000'
@@ -685,7 +690,7 @@ export class EnginePoolManager {
         : undefined;
       const move = validation.move;
       const ponderPlan = move && activeSearch.ponderAllowed && activeSearch.ponderContext
-        ? buildValidatedPonderPlan(activeSearch.position.normalizedFen, [], move, ponderMove, activeSearch.ponderContext)
+        ? buildValidatedPonderPlan(activeSearch.operation.startFen, activeSearch.operation.moves, move, ponderMove, activeSearch.ponderContext)
         : null;
       const bookResult = session.pendingBookResult;
 
@@ -699,14 +704,14 @@ export class EnginePoolManager {
           const current = this.active.get(id);
           if (current !== session || current.awaitingMoveApplication?.requestId !== activeSearch.requestId) return;
           current.awaitingMoveApplication = null;
-          this.sendIfOpen(current.ws, JSON.stringify({
+          this.sendIfOpen(current.ws, {
             type: 'error',
             code: 'MOVE_APPLICATION_TIMEOUT',
             requestId: activeSearch.requestId,
             failureReason: 'application_timeout',
             clockStopped: true,
             message: 'Engine move was not acknowledged by the game state.',
-          }));
+          });
           this.recoverEngineSession(current);
         }, this.stopAckTimeoutMs);
         session.awaitingMoveApplication = {
@@ -720,7 +725,7 @@ export class EnginePoolManager {
       }
 
       // Send best move to the frontend
-      session.ws.send(JSON.stringify({
+      this.sendIfOpen(session.ws, {
         type: 'bestmove',
         requestId: activeSearch.requestId,
         sessionId: id,
@@ -747,23 +752,23 @@ export class EnginePoolManager {
               },
             }
           : { source: 'search' }),
-        ...(ponderPlan ? { ponder: ponderPlan.expectedPlayerMove } : {}),
         ...(terminal ? { terminal } : {}),
-      }));
+      });
       console.log(`[Engine ${id}] bestmove=${bestMove} ponder=${ponderPlan?.expectedPlayerMove ?? 'none'}`);
 
       if (ponderPlan && session.process.stdin) {
-        const expectedPositionFen = resolveExactPosition(session.startFen, ponderPlan.expectedMoves)?.fen();
+        const expectedPositionFen = resolveExactPosition(activeSearch.operation.startFen, ponderPlan.expectedMoves)?.fen();
         if (!expectedPositionFen) {
           session.ponderState = { status: 'idle' };
           return;
         }
         console.log(`[Ponder ${id}] Starting ponder on move: ${ponderPlan.expectedPlayerMove}`);
-        writeUciCommand(session.process.stdin, buildPositionCommand(session.startFen, ponderPlan.expectedMoves));
+        writeUciCommand(session.process.stdin, buildPositionCommand(activeSearch.operation.startFen, ponderPlan.expectedMoves));
         writeUciCommand(session.process.stdin, buildGoCommand(ponderPlan.searchContext, { ponder: true }));
         session.ponderState = {
           status: 'pondering',
           parentRequestId: activeSearch.requestId,
+          initialFen: activeSearch.operation.startFen,
           expectedPlayerMove: ponderPlan.expectedPlayerMove,
           expectedMoves: ponderPlan.expectedMoves,
           expectedPositionFen,
@@ -789,14 +794,14 @@ export class EnginePoolManager {
     if (!session || !session.process.stdin) return;
 
     if (!session.ready && data.type !== 'releaseSession') {
-      this.sendIfOpen(session.ws, JSON.stringify({ type: 'error', code: 'ENGINE_NOT_READY',
-        ...('requestId' in data ? { requestId: data.requestId } : {}), message: 'Engine is initializing' }));
+      this.sendIfOpen(session.ws, { type: 'error', code: 'ENGINE_NOT_READY',
+        ...('requestId' in data ? { requestId: data.requestId } : {}), message: 'Engine is initializing' });
       return;
     }
     if ('moves' in data && data.moves.length && !resolveExactPosition(data.fen, data.moves)) {
-      this.sendIfOpen(session.ws, JSON.stringify({ type: 'error', code: 'POSITION_MISMATCH',
+      this.sendIfOpen(session.ws, { type: 'error', code: 'POSITION_MISMATCH',
         ...('requestId' in data ? { requestId: data.requestId } : {}),
-        message: 'Move list does not match the supplied position.' }));
+        message: 'Move list does not match the supplied position.' });
       return;
     }
     this.updateActivity(id);
@@ -804,11 +809,11 @@ export class EnginePoolManager {
     // ── move (time-controlled game) ────────────────────────────────────────
     if (data.type === 'move') {
       if (session.awaitingMoveApplication) {
-        this.sendIfOpen(session.ws, JSON.stringify({
+        this.sendIfOpen(session.ws, {
           type: 'error', code: 'RESULT_NOT_ACKNOWLEDGED', requestId: data.requestId,
           failureReason: 'duplicate_position_request', clockStopped: true,
           message: 'The previous engine result must be applied or rejected before another search.',
-        }));
+        });
         return;
       }
       const moves = data.moves;
@@ -828,22 +833,15 @@ export class EnginePoolManager {
         // Correlate by the complete requested position. This works both for
         // authoritative current-FEN requests and base-FEN-plus-moves clients.
         const requestedPosition = resolveExactPosition(startFen, moves);
-        if (requestedPosition?.fen() === ps.expectedPositionFen) {
-          console.log(`[Ponder ${id}] HIT — request matched predicted position after ${ps.expectedPlayerMove}`);
+        const matchesHistory = moves.length === 0 || (startFen === ps.initialFen &&
+          moves.length === ps.expectedMoves.length && moves.every((move, index) => move === ps.expectedMoves[index]));
+        if (requestedPosition?.fen() === ps.expectedPositionFen && matchesHistory && !requestedPosition.isGameOver()) {
           const ponderPosition = requestedPosition;
-          if (!ponderPosition) {
-            this.stopPonderAndGo(session, 'miss', {
-              type: 'search', requestId: data.requestId, searchMode: 'tc', purpose: 'opponent',
-              startFen, moves, searchLimit, multiPv: targetMultiPv, openingSelection,
-              ponderAllowed, ponderContext,
-            });
-            return;
-          }
           session.searchGeneration += 1;
           session.positionSequence += 1;
           const operation: Extract<PendingOperation, { type: 'search' }> = {
             type: 'search', requestId: data.requestId, searchMode: 'tc', purpose: 'opponent',
-            startFen: ponderPosition.fen(), moves: [], searchLimit: ps.searchContext,
+            startFen: ps.initialFen, moves: ps.expectedMoves, searchLimit: ps.searchContext,
             multiPv: targetMultiPv, openingSelection, ponderAllowed, ponderContext,
           };
           const position = createPositionIdentity({
@@ -864,9 +862,10 @@ export class EnginePoolManager {
             startedAt: Date.now(),
             deadlineAt: deadlineAtForSearch(ponderPosition.fen(), [], ps.searchContext),
             position,
-            positionCommand: buildPositionCommand(ponderPosition.fen(), []),
+            positionCommand: buildPositionCommand(ps.initialFen, ps.expectedMoves),
             operation,
           };
+          session.startFen = position.normalizedFen;
           session.activeSearch = adoptedSearch;
           session.currentDepth = 0;
           session.pvs = [];
@@ -880,7 +879,7 @@ export class EnginePoolManager {
             searchContext: ps.searchContext,
           };
           writeUciCommand(session.process.stdin, 'ponderhit');
-          this.sendIfOpen(session.ws, JSON.stringify({
+          this.sendIfOpen(session.ws, {
             type: 'search-started',
             requestId: data.requestId,
             sessionId: session.id, sessionGeneration: session.sessionGeneration,
@@ -888,7 +887,7 @@ export class EnginePoolManager {
             positionFen: position.normalizedFen, expectedSide: position.expectedSide,
             startedAt: adoptedSearch.startedAt,
             ...(adoptedSearch.deadlineAt !== undefined ? { engineDeadlineAt: adoptedSearch.deadlineAt } : {}),
-          }));
+          });
           this.armSearchWatchdog(session, data.requestId, ps.searchContext, []);
         } else {
           console.log(`[Ponder ${id}] MISS — request did not match predicted ${ps.expectedPlayerMove} position`);
@@ -930,7 +929,7 @@ export class EnginePoolManager {
     if (data.type === 'position') {
       const moves = data.moves;
       const startFen = data.fen;
-      this.enqueueControlOperation(session, { type: 'position', startFen, moves });
+      this.enqueueControlOperation(session, { type: 'position', startFen, moves, requestId: data.requestId });
       return;
     }
 
@@ -966,6 +965,10 @@ export class EnginePoolManager {
 
     // ── stop ──────────────────────────────────────────────────────────────
     if (data.type === 'stop') {
+      if (session.pendingOperation?.type === 'search' &&
+          (data.requestId === undefined || data.requestId === session.pendingOperation.requestId)) {
+        session.pendingOperation = null;
+      }
       this.invalidateActiveSearch(session, data.requestId);
       return;
     }
@@ -997,7 +1000,6 @@ export class EnginePoolManager {
   private rejectEngineResult(
     session: EngineSession,
     activeSearch: ActiveSearch,
-    bestMove: string,
     failureReason: string,
   ) {
     this.clearWatchdog(session, 'search');
@@ -1005,7 +1007,7 @@ export class EnginePoolManager {
     session.pendingBookResult = null;
     const retryCount = activeSearch.operation.retryCount ?? 0;
     const retryAllowed = activeSearch.purpose === 'opponent' && retryCount < 1;
-    this.sendIfOpen(session.ws, JSON.stringify({
+    this.sendIfOpen(session.ws, {
       type: retryAllowed ? 'search-retrying' : 'error',
       code: 'ENGINE_RESULT_REJECTED',
       requestId: activeSearch.requestId,
@@ -1015,8 +1017,6 @@ export class EnginePoolManager {
       positionKey: activeSearch.position.key,
       positionFen: activeSearch.position.normalizedFen,
       expectedSide: activeSearch.position.expectedSide,
-      bestmove: bestMove,
-      moveLegal: false,
       resultValidated: false,
       moveApplied: false,
       failureReason,
@@ -1026,7 +1026,7 @@ export class EnginePoolManager {
       message: retryAllowed
         ? 'Engine returned an invalid move; resetting once before retry.'
         : 'Engine turn failed after an invalid result.',
-    }));
+    });
     this.recoverEngineSession(
       session,
       retryAllowed ? { ...activeSearch.operation, retryCount: retryCount + 1 } : undefined,
@@ -1039,11 +1039,11 @@ export class EnginePoolManager {
   ) {
     const awaiting = session.awaitingMoveApplication;
     if (!awaiting || awaiting.requestId !== data.requestId || awaiting.position.key !== data.positionKey) {
-      this.sendIfOpen(session.ws, JSON.stringify({
+      this.sendIfOpen(session.ws, {
         type: 'error', code: 'STALE_APPLICATION_ACK', requestId: data.requestId,
         failureReason: 'stale_request', clockStopped: true,
         message: 'Move application acknowledgement did not match the active result.',
-      }));
+      });
       return;
     }
     clearTimeout(awaiting.timer);
@@ -1053,19 +1053,19 @@ export class EnginePoolManager {
     const oldMatches = oldPosition?.fen() === awaiting.position.normalizedFen;
     const newMatches = data.applied && newPosition?.fen() === awaiting.expectedNewFen;
     if (!data.applied || !oldMatches || !newMatches) {
-      this.sendIfOpen(session.ws, JSON.stringify({
+      this.sendIfOpen(session.ws, {
         type: 'error', code: 'MOVE_APPLICATION_FAILED', requestId: data.requestId,
         failureReason: !oldMatches ? 'position_mismatch' : data.failureReason ?? 'move_application_failed',
         resultValidated: true, moveApplied: false, clockStopped: true,
         message: 'Validated engine move was not applied to the expected position.',
-      }));
+      });
       this.recoverEngineSession(session);
       return;
     }
-    this.sendIfOpen(session.ws, JSON.stringify({
+    this.sendIfOpen(session.ws, {
       type: 'move-applied', requestId: data.requestId, positionKey: data.positionKey,
       resultValidated: true, moveApplied: true, oldFen: oldPosition.fen(), newFen: newPosition.fen(),
-    }));
+    });
     session.lastAppliedOpponentFen = awaiting.position.normalizedFen;
     session.startFen = newPosition.fen();
     session.uciMoves = [];
@@ -1078,15 +1078,15 @@ export class EnginePoolManager {
     if (!session.process.stdin) return;
 
     if (session.awaitingMoveApplication) {
-      this.sendIfOpen(session.ws, JSON.stringify({
+      this.sendIfOpen(session.ws, {
         type: 'error', code: 'RESULT_NOT_ACKNOWLEDGED', requestId: operation.requestId,
         failureReason: 'duplicate_position_request', clockStopped: true,
         message: 'The previous engine result must be applied or rejected before another search.',
-      }));
+      });
       return;
     }
 
-    if (session.activeSearch || session.ponderState.status === 'pondering' || session.ponderState.status === 'hit') {
+    if (session.readyReply || session.activeSearch || session.ponderState.status === 'pondering' || session.ponderState.status === 'hit') {
       session.pendingOperation = operation;
       this.invalidateActiveSearch(session);
       return;
@@ -1098,7 +1098,7 @@ export class EnginePoolManager {
   private enqueueControlOperation(session: EngineSession, operation: Exclude<PendingOperation, { type: 'search' }>) {
     if (!session.process.stdin) return;
 
-    if (session.activeSearch || session.ponderState.status === 'pondering' || session.ponderState.status === 'hit') {
+    if (session.readyReply || session.activeSearch || session.ponderState.status === 'pondering' || session.ponderState.status === 'hit') {
       session.pendingOperation = operation;
       this.invalidateActiveSearch(session);
       return;
@@ -1154,6 +1154,7 @@ export class EnginePoolManager {
 
     if (operation.type === 'newgame') {
       writeUciCommand(session.process.stdin, buildSetOptionCommand('MultiPV', ANALYSIS_MULTIPV));
+      session.readyReply = { type: 'ready' };
       writeUciCommand(session.process.stdin, 'ucinewgame');
       writeUciCommand(session.process.stdin, 'isready');
       session.startFen = DEFAULT_START_FEN;
@@ -1173,6 +1174,11 @@ export class EnginePoolManager {
     writeUciCommand(session.process.stdin, buildPositionCommand(operation.startFen, operation.moves));
     session.startFen = operation.startFen;
     session.uciMoves = operation.moves;
+    if (operation.requestId !== undefined) {
+      const positionFen = resolveExactPosition(operation.startFen, operation.moves)!.fen();
+      session.readyReply = { type: 'position-ready', requestId: operation.requestId, positionFen };
+      writeUciCommand(session.process.stdin, 'isready');
+    }
   }
 
   private startSearch(session: EngineSession, operation: Extract<PendingOperation, { type: 'search' }>) {
@@ -1180,38 +1186,39 @@ export class EnginePoolManager {
 
     const resolved = resolveExactPosition(operation.startFen, operation.moves);
     if (!resolved) {
-      this.sendIfOpen(session.ws, JSON.stringify({
+      this.sendIfOpen(session.ws, {
         type: 'error', code: 'POSITION_MISMATCH', requestId: operation.requestId,
         failureReason: 'position_mismatch', clockStopped: true,
         message: 'FEN and move continuation do not describe one legal position.',
-      }));
+      });
       return;
     }
-    const exactOperation = { ...operation, startFen: resolved.fen(), moves: [] };
-    if (exactOperation.purpose === 'opponent' && session.lastAppliedOpponentFen === exactOperation.startFen) {
-      this.sendIfOpen(session.ws, JSON.stringify({
+    const rootFen = resolved.fen();
+    if (operation.purpose === 'opponent' && session.lastAppliedOpponentFen === rootFen) {
+      this.sendIfOpen(session.ws, {
         type: 'error', code: 'DUPLICATE_POSITION_REQUEST', requestId: operation.requestId,
-        positionFen: exactOperation.startFen, failureReason: 'duplicate_position_request',
+        positionFen: rootFen, failureReason: 'duplicate_position_request',
         retryCount: 0, clockStopped: true,
         message: 'This exact opponent position already produced an applied move.',
-      }));
+      });
       return;
     }
     if (resolved.isGameOver()) {
-      this.sendIfOpen(session.ws, JSON.stringify({
+      this.sendIfOpen(session.ws, {
         type: 'bestmove', requestId: operation.requestId, move: null,
         positionFen: resolved.fen(), expectedSide: resolved.turn(),
         resultValidated: true, moveApplied: false, clockStopped: true,
-        terminal: classifyTerminalPosition(resolved.fen(), []),
-      }));
+        terminal: classifyTerminalPosition(operation.startFen, operation.moves),
+      });
       return;
     }
 
-    writeUciCommand(session.process.stdin, buildSetOptionCommand('MultiPV', exactOperation.multiPv));
-    this.applyBookOptions(session, exactOperation.purpose, exactOperation.openingSelection);
+    writeUciCommand(session.process.stdin, buildSetOptionCommand('MultiPV', operation.multiPv));
+    this.applyBookOptions(session, operation.purpose, operation.openingSelection);
     this.sendPositionAndGo(
       session,
-      exactOperation,
+      operation,
+      rootFen,
     );
   }
 
@@ -1255,10 +1262,11 @@ export class EnginePoolManager {
   private sendPositionAndGo(
     session: EngineSession,
     operation: Extract<PendingOperation, { type: 'search' }>,
+    rootFen: string,
   ) {
     if (!session.process.stdin) return;
 
-    const positionCommand = buildPositionCommand(operation.startFen, []);
+    const positionCommand = buildPositionCommand(operation.startFen, operation.moves);
     const goCommand = buildGoCommand(operation.searchLimit);
     const startedAt = Date.now();
     session.searchGeneration += 1;
@@ -1268,7 +1276,7 @@ export class EnginePoolManager {
       sessionId: session.id,
       sessionGeneration: session.sessionGeneration,
       positionSequence: session.positionSequence,
-      fen: operation.startFen,
+      fen: rootFen,
     });
     const activeSearch: ActiveSearch = {
       requestId: operation.requestId,
@@ -1281,7 +1289,7 @@ export class EnginePoolManager {
       searchLimit: operation.searchLimit,
       generatedGoCommand: goCommand,
       startedAt,
-      deadlineAt: deadlineAtForSearch(operation.startFen, [], operation.searchLimit),
+      deadlineAt: deadlineAtForSearch(rootFen, [], operation.searchLimit),
       position,
       positionCommand,
       operation,
@@ -1291,12 +1299,12 @@ export class EnginePoolManager {
     session.pvs = [];
     session.pendingBookResult = null;
     session.ponderState = { status: 'idle' };
-    session.startFen = operation.startFen;
+    session.startFen = rootFen;
     session.uciMoves = [];
     // The active identity is installed before `go`, so even an immediate book
     // result is correlated with this exact request.
     writeUciCommand(session.process.stdin, positionCommand);
-    this.sendIfOpen(session.ws, JSON.stringify({
+    this.sendIfOpen(session.ws, {
       type: 'search-started',
       requestId: operation.requestId,
       sessionId: session.id,
@@ -1305,13 +1313,10 @@ export class EnginePoolManager {
       positionKey: position.key,
       positionFen: position.normalizedFen,
       expectedSide: position.expectedSide,
-      positionCommandSent: positionCommand,
-      goCommandSent: goCommand,
       startedAt,
       requestedLimit: operation.searchLimit,
-      generatedGoCommand: goCommand,
       ...(activeSearch.deadlineAt !== undefined ? { engineDeadlineAt: activeSearch.deadlineAt } : {}),
-    }));
+    });
     this.armSearchWatchdog(session, operation.requestId, operation.searchLimit, []);
     writeUciCommand(session.process.stdin, goCommand);
     if (this.debug || process.env.NODE_ENV === 'development') {
@@ -1413,14 +1418,14 @@ export class EnginePoolManager {
     }
 
     const code = phase === 'search' ? 'ENGINE_SEARCH_TIMEOUT' : 'ENGINE_STOP_TIMEOUT';
-    this.sendIfOpen(session.ws, JSON.stringify({
+    this.sendIfOpen(session.ws, {
       type: 'error',
       code,
       ...(requestId !== undefined ? { requestId } : {}),
       message: phase === 'search'
         ? 'Engine search timed out.'
         : 'Engine did not acknowledge stop.',
-    }));
+    });
 
     this.recoverEngineSession(session);
   }
@@ -1432,7 +1437,8 @@ export class EnginePoolManager {
     const { id, ws } = session;
     session.replaceAfterClose = () => {
       if (this.isSocketOpen(ws)) {
-        this.spawnEngine(ws, id, false, recoverySearch, session.requestedOwnBook, session.lastAppliedOpponentFen);
+        this.spawnEngine(ws, id, recoverySearch, session.requestedOwnBook, session.lastAppliedOpponentFen,
+          session.sessionGeneration + 1, session.createdAt);
       }
     };
     this.terminateSession(id, 'replacement');
@@ -1443,11 +1449,10 @@ export class EnginePoolManager {
   private updateActivity(id: string) {
     const session = this.active.get(id);
     if (session) {
-      session.lastActivityAt = Date.now();
+      session.lastActivityAt = this.now();
       clearTimeout(session.idleTimer);
       session.idleTimer = setTimeout(() => this.terminateSession(id, 'idle'), this.idleTimeoutMs);
-      clearTimeout(session.sessionTimer);
-      session.sessionTimer = setTimeout(() => this.terminateSession(id, 'session_expired'), this.sessionMaxMs);
+      // The creation-time absolute deadline is independent of activity.
     }
   }
 
@@ -1455,13 +1460,14 @@ export class EnginePoolManager {
     return ws.readyState === WebSocket.OPEN;
   }
 
-  private sendIfOpen(ws: WebSocket, payload: string) {
+  private sendIfOpen(ws: WebSocket, event: EngineEvent) {
     if (!this.isSocketOpen(ws)) {
       return false;
     }
 
     try {
-      ws.send(payload);
+      const message = publicEngineMessage(this.modes.get(ws) ?? 'fair', event);
+      if (message) ws.send(JSON.stringify(message));
       return true;
     } catch {
       return false;
@@ -1485,14 +1491,15 @@ export class EnginePoolManager {
 
     this.active.delete(id);
 
+    if (reason === 'shutdown' && this.isSocketOpen(session.ws)) session.ws.close(1001, 'Server shutdown');
     if (reason === 'session_expired' || reason === 'idle' || reason === 'released') {
       if (session.ws.readyState === WebSocket.OPEN) {
         if (reason === 'released') {
-          this.sendIfOpen(session.ws, JSON.stringify({ type: 'released' }));
+          this.sendIfOpen(session.ws, { type: 'released' });
         } else {
-          this.sendIfOpen(session.ws, JSON.stringify({ type: 'session_expired', reason }));
+          this.sendIfOpen(session.ws, { type: 'session_expired', reason });
         }
-        session.ws.close();
+        session.ws.close(reason === 'released' ? 1000 : 4001, reason);
       }
     }
 
@@ -1514,7 +1521,6 @@ export class EnginePoolManager {
       const next = this.waitQueue.shift();
       if (next) {
         queueChanged = true;
-        next.removeCloseListener();
 
         if (!this.isSocketOpen(next.ws)) {
           continue;

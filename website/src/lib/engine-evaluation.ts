@@ -78,7 +78,7 @@ export function evaluationForColor(evaluation: NormalizedEvaluation, color: Colo
 }
 
 export function displayScore(evaluation: NormalizedEvaluation | null): string {
-  if (!evaluation) return '0.00';
+  if (!evaluation) return 'Unavailable';
   if (evaluation.kind === 'centipawn') {
     const pawns = (evaluation.value / 100).toFixed(2);
     return evaluation.value > 0 ? `+${pawns}` : pawns;
@@ -87,14 +87,14 @@ export function displayScore(evaluation: NormalizedEvaluation | null): string {
     const sign = evaluation.winner === 'white' ? '+' : '-';
     return `${sign}M${Math.ceil(evaluation.plies / 2)}`;
   }
-  return '0.00';
+  return evaluation.result;
 }
 
-export function evalBarCentipawns(evaluation: NormalizedEvaluation | null): number {
-  if (!evaluation) return 0;
+export function evalBarCentipawns(evaluation: NormalizedEvaluation | null): number | null {
+  if (!evaluation) return null;
   if (evaluation.kind === 'centipawn') return evaluation.value;
   if (evaluation.kind === 'mate') return evaluation.winner === 'white' ? 1000 : -1000;
-  return 0;
+  return null;
 }
 
 function mateLoss(best: NormalizedEvaluation, played: NormalizedEvaluation, playerColor: Color): number | null {

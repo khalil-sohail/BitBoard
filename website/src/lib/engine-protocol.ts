@@ -53,6 +53,7 @@ export interface MoveMessage {
 }
 
 export interface PositionMessage {
+  requestId?: number;
   type: 'position';
   fen: string;
   moves: string[];
@@ -482,7 +483,9 @@ function validatePositionMessage(record: Record<string, unknown>): ParseResult<P
     return positionResult;
   }
 
-  return ok({ type: 'position', ...positionResult.value });
+  const requestId = validateOptionalRequestId(record.requestId);
+  if (requestId.ok === false) return requestId;
+  return ok({ type: 'position', ...positionResult.value, requestId: requestId.value });
 }
 
 function validateAnalyzeMessage(record: Record<string, unknown>): ParseResult<AnalyzeMessage> {
@@ -621,7 +624,7 @@ function validateResultAckMessage(record: Record<string, unknown>): ParseResult<
 const messageFields: Record<ClientMessage['type'], readonly string[]> = {
   move: ['requestId', 'purpose', 'ponder', 'fen', 'moves', 'wtime', 'btime', 'winc', 'binc', 'depth', 'multiPv', 'difficulty', 'searchLimit', 'movetime', 'movetimeMs', 'movestogo'],
   analyze: ['requestId', 'purpose', 'fen', 'moves', 'depth', 'multiPv', 'searchLimit'],
-  position: ['fen', 'moves'],
+  position: ['fen', 'moves', 'requestId'],
   setoption: ['name', 'value'],
   resultAck: ['requestId', 'positionKey', 'applied', 'oldFen', 'newFen', 'failureReason'],
   stop: ['requestId'],

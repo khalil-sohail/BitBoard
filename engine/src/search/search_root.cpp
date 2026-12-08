@@ -93,6 +93,11 @@ std::pair<Move, Move> findBestMove(Board& board, int maxDepth, long long timeLim
 }
 
 std::pair<Move, Move> findBestMove(Board& board, int maxDepth, long long timeLimitMs, int* outScore, bool useDeadline) {
+    SearchInternal::initializeRootSearch(timeLimitMs, useDeadline);
+    return SearchInternal::searchPreparedRoot(board, maxDepth, outScore, nullptr);
+}
+
+void SearchInternal::initializeRootSearch(long long timeLimitMs, bool useDeadline) {
     qNodes.store(0, std::memory_order_relaxed);
     deltaPruneSkips.store(0, std::memory_order_relaxed);
     ttHits.store(0, std::memory_order_relaxed);
@@ -107,8 +112,19 @@ std::pair<Move, Move> findBestMove(Board& board, int maxDepth, long long timeLim
     SearchInternal::g_nodesSearched = 0;
     timeAborted.store(false, std::memory_order_relaxed);
 
+}
+
+std::pair<Move, Move> SearchInternal::searchPreparedRoot(Board& board, int maxDepth,
+                                                        int* outScore, bool* completedIteration) {
+    if (completedIteration) *completedIteration = false;
+    const bool useDeadline = deadlineActive.load();
+    const auto timeLimitMs = allocatedTimeMs.load();
     std::vector<Move> rootMoves = board.generateLegalMoves();
     if (rootMoves.empty()) {
+        const int score = SearchConstants::terminalScore(board.inCheck(board.sideToMove()), 0);
+        if (outScore) *outScore = score;
+        const auto line = UciTelemetry::formatSearchInfo(0, 1, score, 0, 0, {});
+        if (line) UciTelemetry::writeLine(*line);
         searchStopReason.store(SearchStopReason::Terminal, std::memory_order_relaxed);
         return {Move{}, Move{}};
     }
@@ -116,7 +132,7 @@ std::pair<Move, Move> findBestMove(Board& board, int maxDepth, long long timeLim
         searchStopReason.store(SearchStopReason::ImmediateMove, std::memory_order_relaxed);
         return {rootMoves.front(), Move{}};
     }
-    if (rootMoves.size() == 1) {
+    if (useDeadline && rootMoves.size() == 1) {
         searchStopReason.store(SearchStopReason::CompletedDepth, std::memory_order_relaxed);
         return {rootMoves.front(), Move{}};
     }
@@ -290,6 +306,7 @@ std::pair<Move, Move> findBestMove(Board& board, int maxDepth, long long timeLim
         bestMoveLastIteration  = bestCompletedMove;
         previousIterationBest  = best.move;
         previousIterationScore = best.score;
+        if (completedIteration) *completedIteration = true;
 
         const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
             SearchInternal::SearchClock::now() - startTime
